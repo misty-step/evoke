@@ -379,7 +379,7 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
       skills: skills.map(({ name, file, sha256, bytes }) => ({ name, file: basename(file), sha256, bytes })),
       steps: [
         ...(opts.stage ? [`tar -czf <stage.tar.gz> -C ${opts.stage} . (limit ${MAX_STAGE_BYTES} bytes)`] : []),
-        `boat ${boat.newArgs({ ttl: opts.ttl, files: [{ remote: '.evoke/run.sh', local: '<script>' }, ...(opts.stage ? [{ remote: '.evoke/stage.tar.gz', local: '<stage.tar.gz>' }] : [])] }).join(' ')}`,
+        `boat ${boat.newArgs({ ttl: opts.ttl, files: [{ remote: '.evoke/run.sh', local: '<script>' }, ...(opts.stage ? [{ remote: '.evoke/stage.tar.gz', local: '<stage.tar.gz>' }] : []), ...(opts.prompt ? [{ remote: '.evoke/prompt.md', local: '<prompt>' }] : [])] }).join(' ')}`,
         `boat --no-update exec <sandbox> --timeout 0 --stream -- bash -lc 'bash "$HOME/.evoke/run.sh"'`,
         ...(opts.record ? [`boat --no-update exec --json <sandbox> -- (tar+base64 ${outDir} into ${PULL_CHUNK_BYTES}-byte chunks; cat each; sha256 verified; no SSH)`, 'POST /v1/blobs (each artifact, sha256 verified)'] : []),
         'POST /v1/blobs (scrubbed transcript)',

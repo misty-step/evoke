@@ -262,6 +262,36 @@ test('copyFrom: empty dir yields an empty local dir; missing dir and truncated c
   assert.deepEqual(pullDirs(), before);
 });
 
+test('copyFrom: a local mkdirSync failure still removes the VM temp chunks', async () => {
+  const before = pullDirs();
+  await withFakeSandbox(async ({ boat, id, home, root }) => {
+    mkdirSync(join(home, 'out'));
+    writeFileSync(join(home, 'out', 'data.bin'), randomBytes(PULL_CHUNK_BYTES));
+    writeFileSync(join(root, 'not-a-dir'), 'x');
+    // A path under a regular file: mkdirSync(..., { recursive: true }) throws ENOTDIR.
+    await assert.rejects(boat.copyFrom(id, join(home, 'out'), join(root, 'not-a-dir', 'dest')), /ENOTDIR/);
+    const log = readFileSync(join(root, 'events.log'), 'utf8');
+    assert.doesNotMatch(log, /--json cat$/m, 'failed before reading any chunk');
+    assert.match(log, /--json rm$/m, 'VM temp dir removed even though the local mkdir failed');
+  });
+  assert.deepEqual(pullDirs(), before, '/tmp/.evoke-pull-* cleaned up');
+});
+
+test('evoke run --dry-run --prompt lists the prompt upload in the boat new step', async () => {
+  const env = envFor();
+  const work = join(env.EVOKE_STATE_DIR, '..', 'dry-inputs');
+  mkdirSync(work, { recursive: true });
+  writeFileSync(join(work, 'task.md'), 'do the thing\n');
+  const r = await runCli(['run', 'acme/example@main', '--dry-run', '--json', '--prompt', join(work, 'task.md'), '--', 'true'], env);
+  assert.equal(r.code, 0, r.stderr);
+  const newStep = r.json.steps.find((s) => s.includes(' new --type '));
+  assert.match(newStep, /--file \.evoke\/prompt\.md=<prompt>/);
+  assert.match(r.json.script, /EVOKE_PROMPT_FILE/);
+  const plain = await runCli(['run', 'acme/example@main', '--dry-run', '--json', '--', 'true'], env);
+  assert.doesNotMatch(plain.json.steps.find((s) => s.includes(' new --type ')), /prompt\.md/);
+  assert.equal(existsSync(join(env.FAKE_BOAT_ROOT, 'events.log')), false, 'dry run never calls boat');
+});
+
 test('--prompt and --stage parse strictly and fail closed on missing inputs', () => {
   const dir = mkdtempSync(join(tmpdir(), 'evoke-args-'));
   try {

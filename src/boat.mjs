@@ -96,11 +96,17 @@ async function pullDir({ bin, base, id, remotePath, localPath }) {
   const [, dir, countText, sum] = line ? line.trim().split(' ') : [];
   const count = Number(countText);
   if (!line || !Number.isInteger(count) || count < 0) throw new Error(`boat pull of ${remotePath}: unexpected pack output`);
-  mkdirSync(localPath, { recursive: true });
-  if (count === 0) return { chunks: 0, bytes: 0 };
+  if (count === 0) {
+    // No VM temp dir exists for an empty pull, so there is nothing to clean up.
+    mkdirSync(localPath, { recursive: true });
+    return { chunks: 0, bytes: 0 };
+  }
   if (!PULL_DIR_RE.test(dir) || !/^[0-9a-f]{64}$/.test(sum)) throw new Error(`boat pull of ${remotePath}: unexpected pack output`);
 
+  // From here the VM holds temp chunks: every failure, including a bad local
+  // destination, must still reach the finally that removes them.
   try {
+    mkdirSync(localPath, { recursive: true });
     const parts = [];
     for (let i = 0; i < count; i += 1) {
       const chunk = `${dir}/chunk_${String(i).padStart(4, '0')}`;
