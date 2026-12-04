@@ -1,0 +1,31 @@
+{
+  "name": "@misty-step/evoke",
+  "version": "0.1.0",
+  "description": "Self-recording execution, a universal cloud Record, an edge event bus, and deterministic council/duel shapes.",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "evoke": "./bin/evoke.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "scripts/install-serenity-sync.sh"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test --test-reporter=spec 'test/*.test.mjs'",
+    "dev": "cd worker && wrangler d1 migrations apply evoke-record --local && wrangler dev --local --test-scheduled",
+    "deploy": "cd worker && wrangler d1 migrations apply evoke-record --remote && wrangler deploy",
+    "smoke": "bash scripts/smoke-local.sh"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/misty-step/evoke.git"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  }
+}

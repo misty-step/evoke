@@ -1,0 +1,35 @@
+name = "evoke"
+main = "src/index.mjs"
+compatibility_date = "2026-11-01"
+routes = [{ pattern = "evoke.mistystep.io", custom_domain = true }]
+
+# Secrets are set with `wrangler secret put`, never committed:
+#   EVOKE_API_TOKEN, GITHUB_WEBHOOK_SECRET, SENTRY_WEBHOOK_SECRET, SCRY_WEBHOOK_SECRET
+# For `wrangler dev`, put test values in worker/.dev.vars (gitignored).
+
+[vars]
+ENVIRONMENT = "production"
+SERVICE = "evoke"
+RELEASE = "dev"
+
+[observability]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "evoke-record"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "BLOBS"
+bucket_name = "evoke-blobs"
+
+[assets]
+directory = "../site"
+binding = "ASSETS"
+run_worker_first = true
+
+[triggers]
+# 08:30 UTC daily reflect, and the 6-hourly agy canary.
+crons = ["30 8 * * *", "0 */6 * * *"]

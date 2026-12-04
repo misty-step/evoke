@@ -1,0 +1,40 @@
+# evoke
+
+> evoke runs a command from an exact Git ref on a disposable Boat VM, scrubs every byte that leaves it with one canonical secret scrubber, and files the run in a cloud Record (Cloudflare D1 + FTS5 + R2) that any host can query read-only.
+
+Source: https://github.com/misty-step/evoke
+Site: https://evoke.mistystep.io/
+Markdown version of the site: https://evoke.mistystep.io/index.md
+Health: https://evoke.mistystep.io/healthz
+
+## Verbs
+
+- `evoke run <owner/repo@ref> [--seat <name>] [--skills <a,b>] [--record] [--ttl <sec>] [--dry-run] [--json] -- <cmd...>`: resolve the ref remotely (annotated tags peeled to a commit), run on a fresh VM, collect `$EVOKE_OUT` artifacts, POST the run record and wait for 200/201 before deleting the VM. Unacknowledged runs wait in `~/.local/state/evoke/outbox/`.
+- `evoke put <file> [--run <id>] [--kind video|screenshot|log|blob]`: content-addressed (SHA-256) upload to R2.
+- `evoke sql "<SELECT ...>" [--json | --table]`: read-only SQL over the Record. Only SELECT, WITH ... SELECT, and EXPLAIN QUERY PLAN SELECT are accepted, by the client and again by the server.
+- `evoke events [--since <cursor>] [--type <type>] [--limit <n>] [--ack <id>] [--json]`: cursor-paginated edge events (GitHub, Sentry, Scry webhooks; cron ticks) and acknowledgements.
+- `evoke council --question "..." [--chair fable|astra] [--dry-run] [--json]`: three blind Frontier seats (claude-fable-5-2, gpt-6.2-astra, gemini-4-carbon-high, all effort high) plus a Frontier chair. No flag can change a model or effort; `--model` exits 2.
+- `evoke duel --repo <owner/repo@ref> --vary <factor> --a <spec> --b <spec> [--judge human|frontier] [--dry-run] [--json]`: two blind arms at one base_sha; exits 2 unless the arms differ in exactly one factor (diff_count == 1).
+- `evoke sync <persephone|serenity> [--once] [--dir <path>]`: ship scrubbed `.jsonl` agent transcripts; byte-offset cursors advance only after the edge acknowledges.
+
+## Record schema (D1)
+
+- `runs`: run_id, repo, base_sha, head_sha, command, seat, skill_hashes_json, exit_code, evidence_status (verified | unverified | failed | none), wall_ms, artifact_urls_json, transcript_key, host, duel_id, created_at
+- `events`: seq, event_id, source, event_type, repo, payload_json, acked_at, created_at
+- `transcripts`: transcript_id, host, harness, session_id, seq_start, seq_end, content_text, blob_key, redactions, created_at
+- `artifacts`: sha256, run_id, kind, filename, content_type, bytes, r2_key, created_at
+- `record_fts`: FTS5 (kind, ref_id, repo, body), porter unicode61, kept in sync by triggers
+
+## HTTP API (Bearer token)
+
+- `GET /healthz` (public)
+- `POST /v1/runs`, `GET /v1/runs`, `GET /v1/runs/:id`
+- `POST /v1/blobs`, `GET /v1/blobs/:sha256`
+- `POST /v1/transcripts`
+- `POST /v1/sql`
+- `GET /v1/events`, `POST /v1/events`, `POST /v1/events/:id/ack`
+- `POST /v1/webhooks/github` (X-Hub-Signature-256), `/v1/webhooks/sentry` (Sentry-Hook-Signature), `/v1/webhooks/scry` (X-Scry-Signature), HMAC-SHA256, constant-time
+
+## Configuration
+
+Environment variables or `~/.config/evoke/evoke.env`: EVOKE_URL, EVOKE_API_TOKEN, EVOKE_GIT_BASE, EVOKE_BOAT_BIN, EVOKE_STATE_DIR, EVOKE_HOST. Examples use `acme/example`.
