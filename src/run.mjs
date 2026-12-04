@@ -17,7 +17,7 @@ import { sha256Hex, newId } from './hash.mjs';
 import { request } from './api.mjs';
 import { enqueue, flushOutbox } from './outbox.mjs';
 import { parseRepoSpec, repoUrl, resolveRemoteRef } from './git.mjs';
-import { createBoat } from './boat.mjs';
+import { createBoat, runProcess, PULL_CHUNK_BYTES } from './boat.mjs';
 
 export const EVIDENCE = Object.freeze(['verified', 'unverified', 'failed', 'none']);
 export const ARTIFACT_KINDS = Object.freeze(['video', 'screenshot', 'log', 'blob']);
@@ -26,6 +26,8 @@ const MAX_TRANSCRIPT = 2 * 1024 * 1024;
 const MAX_OUTPUT_TEXT = 64 * 1024;
 const MAX_ARTIFACTS = 200;
 const MAX_ARTIFACT_BYTES = 50 * 1024 * 1024;
+export const MAX_STAGE_BYTES = 32 * 1024 * 1024;
+const MAX_PROMPT_BYTES = 1024 * 1024;
 
 export function shellQuote(arg) {
   if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(arg)) return arg;
@@ -76,7 +78,7 @@ export async function hashSkills(names, skillsDir) {
   return out;
 }
 
-export function buildRunScript({ runId, repo, url, baseSha, ref, seat, command, record, outDir, duelId, prompt }) {
+export function buildRunScript({ runId, repo, url, baseSha, ref, seat, command, record, outDir, duelId, prompt, stage }) {
   const env = {
     EVOKE_RUN_ID: runId,
     EVOKE_REPO: repo,
@@ -87,15 +89,18 @@ export function buildRunScript({ runId, repo, url, baseSha, ref, seat, command, 
     EVOKE_SKILLS_DIR: '$HOME/.evoke/skills',
   };
   if (prompt) env.EVOKE_PROMPT_FILE = '$HOME/.evoke/prompt.md';
+  if (stage) env.EVOKE_STAGE_DIR = '$HOME/.evoke/stage';
   if (record) env.EVOKE_OUT = outDir;
+  const homeRelative = new Set(['EVOKE_SKILLS_DIR', 'EVOKE_PROMPT_FILE', 'EVOKE_STAGE_DIR']);
   const exports = Object.entries(env)
-    .map(([k, v]) => (k === 'EVOKE_SKILLS_DIR' || k === 'EVOKE_PROMPT_FILE' ? `export ${k}="${v}"` : `export ${k}=${shellQuote(v)}`))
+    .map(([k, v]) => (homeRelative.has(k) ? `export ${k}="${v}"` : `export ${k}=${shellQuote(v)}`))
     .join('\n');
   return [
     '#!/usr/bin/env bash',
     'set -uo pipefail',
     exports,
     record ? 'rm -rf "$EVOKE_OUT"; mkdir -p "$EVOKE_OUT"' : '',
+    stage ? 'mkdir -p "$EVOKE_STAGE_DIR" && tar -C "$EVOKE_STAGE_DIR" -xzf "$HOME/.evoke/stage.tar.gz" || { echo "evoke: stage unpack failed" >&2; exit 97; }' : '',
     `W="$HOME/evoke-work/${runId}"`,
     'rm -rf "$W"; mkdir -p "$W" && cd "$W" || exit 97',
     'git init -q . && git remote add origin ' + shellQuote(url) + ' || exit 97',
@@ -241,11 +246,53 @@ export function evidenceStatus({ record, collectError, artifacts }) {
   return 'verified';
 }
 
+/** Read a --prompt file; missing, non-file, empty, or oversized fails closed. */
+export function readPromptFile(file) {
+  let st;
+  try {
+    st = statSync(file);
+  } catch (err) {
+    throw new Error(`--prompt file not found: ${file} (${err.code || err.message})`);
+  }
+  if (!st.isFile()) throw new Error(`--prompt must be a file: ${file}`);
+  if (st.size > MAX_PROMPT_BYTES) throw new Error(`--prompt file exceeds ${MAX_PROMPT_BYTES} bytes: ${file}`);
+  const text = readFileSync(file, 'utf8');
+  if (!text.trim()) throw new Error(`--prompt file is empty: ${file}`);
+  return text;
+}
+
+/** Resolve a --stage directory; missing or non-directory fails closed. */
+export function checkStageDir(dir) {
+  let st;
+  try {
+    st = statSync(dir);
+  } catch (err) {
+    throw new Error(`--stage directory not found: ${dir} (${err.code || err.message})`);
+  }
+  if (!st.isDirectory()) throw new Error(`--stage must be a directory: ${dir}`);
+  return resolvePath(dir);
+}
+
+/**
+ * Pack a --stage directory into a gzipped tarball at `dest`. The tarball is
+ * unpacked at $EVOKE_STAGE_DIR in the VM. Over `maxBytes` fails closed.
+ */
+export async function packStage(dir, dest, { maxBytes = MAX_STAGE_BYTES } = {}) {
+  const src = checkStageDir(dir);
+  // COPYFILE_DISABLE keeps macOS tar from adding ._ AppleDouble files.
+  const res = await runProcess('tar', ['-czf', dest, '-C', src, '.'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
+  if (res.code !== 0) throw new Error(`--stage: tar failed (${res.code}): ${res.stderr.trim().split('\n').pop()}`);
+  const bytes = statSync(dest).size;
+  if (bytes > maxBytes) throw new Error(`--stage tarball is ${bytes} bytes, over the ${maxBytes}-byte limit: ${dir}`);
+  const content = readFileSync(dest);
+  return { bytes, sha256: await sha256Hex(content) };
+}
+
 export function parseRunArgs(argv) {
   const dd = argv.indexOf('--');
   const flags = dd === -1 ? argv : argv.slice(0, dd);
   const cmd = dd === -1 ? [] : argv.slice(dd + 1);
-  const opts = { record: false, dryRun: false, json: false, ttl: 3600, skills: [], seat: null, spec: null, cmd };
+  const opts = { record: false, dryRun: false, json: false, ttl: 3600, skills: [], seat: null, spec: null, prompt: null, promptFile: null, stage: null, cmd };
   for (let i = 0; i < flags.length; i += 1) {
     const a = flags[i];
     const val = () => {
@@ -255,6 +302,8 @@ export function parseRunArgs(argv) {
     if (a === '--seat') opts.seat = val();
     else if (a === '--skills') opts.skills = val().split(',').map((s) => s.trim()).filter(Boolean);
     else if (a === '--record') opts.record = true;
+    else if (a === '--prompt') opts.promptFile = val();
+    else if (a === '--stage') opts.stage = val();
     else if (a === '--ttl') opts.ttl = Number(val());
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--json') opts.json = true;
@@ -266,6 +315,8 @@ export function parseRunArgs(argv) {
   if (cmd.length === 0) throw new Error('missing command: evoke run <owner/repo@ref> -- <cmd...>');
   if (!Number.isInteger(opts.ttl) || opts.ttl < 60 || opts.ttl > 86_400) throw new Error('--ttl must be an integer between 60 and 86400 seconds');
   if (opts.seat && !/^[A-Za-z0-9_.:-]{1,64}$/.test(opts.seat)) throw new Error('--seat must be 1-64 chars of [A-Za-z0-9_.:-]');
+  if (opts.promptFile !== null) opts.prompt = readPromptFile(opts.promptFile);
+  if (opts.stage !== null) opts.stage = checkStageDir(opts.stage);
   return opts;
 }
 
@@ -294,7 +345,8 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
   const command = commandString(opts.cmd);
   const outDir = `/tmp/evoke-out/${runId}`;
   const boat = createBoat(cfg);
-  const script = buildRunScript({ runId, repo, url: resolved.url, baseSha: resolved.base_sha || '<unresolved>', ref: resolved.ref, seat: opts.seat, command, record: opts.record, outDir, duelId: opts.duelId, prompt: Boolean(opts.prompt) });
+  const script = buildRunScript({ runId, repo, url: resolved.url, baseSha: resolved.base_sha || '<unresolved>', ref: resolved.ref, seat: opts.seat, command, record: opts.record, outDir, duelId: opts.duelId, prompt: Boolean(opts.prompt), stage: Boolean(opts.stage) });
+  const promptText = opts.prompt ? scrub(opts.prompt).text : null;
 
   const baseRecord = {
     run_id: runId,
@@ -308,7 +360,15 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
     host: cfg.host,
     duel_id: opts.duelId || null,
     group_id: opts.groupId || opts.duelId || null,
-    meta: { resolved_ref: resolved.resolved_ref, ref_type: resolved.ref_type, peeled: resolved.peeled, ttl: opts.ttl, record: opts.record, ...(opts.meta || {}) },
+    meta: {
+      resolved_ref: resolved.resolved_ref,
+      ref_type: resolved.ref_type,
+      peeled: resolved.peeled,
+      ttl: opts.ttl,
+      record: opts.record,
+      ...(promptText ? { prompt_sha256: await sha256Hex(promptText) } : {}),
+      ...(opts.meta || {}),
+    },
   };
 
   if (opts.dryRun) {
@@ -318,9 +378,10 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
       ...(resolveError ? { resolve_error: resolveError } : {}),
       skills: skills.map(({ name, file, sha256, bytes }) => ({ name, file: basename(file), sha256, bytes })),
       steps: [
-        `boat ${boat.newArgs({ ttl: opts.ttl, files: [{ remote: '.evoke/run.sh', local: '<script>' }] }).join(' ')}`,
+        ...(opts.stage ? [`tar -czf <stage.tar.gz> -C ${opts.stage} . (limit ${MAX_STAGE_BYTES} bytes)`] : []),
+        `boat ${boat.newArgs({ ttl: opts.ttl, files: [{ remote: '.evoke/run.sh', local: '<script>' }, ...(opts.stage ? [{ remote: '.evoke/stage.tar.gz', local: '<stage.tar.gz>' }] : [])] }).join(' ')}`,
         `boat --no-update exec <sandbox> --timeout 0 --stream -- bash -lc 'bash "$HOME/.evoke/run.sh"'`,
-        ...(opts.record ? [`boat --no-update scp -r <sandbox>:${outDir} <local>`, 'POST /v1/blobs (each artifact, sha256 verified)'] : []),
+        ...(opts.record ? [`boat --no-update exec --json <sandbox> -- (tar+base64 ${outDir} into ${PULL_CHUNK_BYTES}-byte chunks; cat each; sha256 verified; no SSH)`, 'POST /v1/blobs (each artifact, sha256 verified)'] : []),
         'POST /v1/blobs (scrubbed transcript)',
         'POST /v1/runs (wait for 200/201 ack; else ~/.local/state/evoke/outbox/)',
         'boat --no-update delete <sandbox> --yes',
@@ -336,13 +397,24 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
   const local = mkdtempSync(join(tmpdir(), 'evoke-run-'));
   writeFileSync(join(local, 'run.sh'), script, { mode: 0o700 });
   const files = [{ remote: '.evoke/run.sh', local: join(local, 'run.sh') }];
+  if (opts.stage) {
+    // Pack before any VM exists: an unstageable run never boots one.
+    try {
+      const st = await packStage(opts.stage, join(local, 'stage.tar.gz'));
+      baseRecord.meta.stage = st;
+    } catch (err) {
+      rmSync(local, { recursive: true, force: true });
+      throw err;
+    }
+    files.push({ remote: '.evoke/stage.tar.gz', local: join(local, 'stage.tar.gz') });
+  }
   for (const s of skills) {
     const p = join(local, `skill-${s.name}.md`);
     writeFileSync(p, s.content);
     files.push({ remote: `.evoke/skills/${s.name}/SKILL.md`, local: p });
   }
   if (opts.prompt) {
-    writeFileSync(join(local, 'prompt.md'), scrub(opts.prompt).text);
+    writeFileSync(join(local, 'prompt.md'), promptText);
     files.push({ remote: '.evoke/prompt.md', local: join(local, 'prompt.md') });
   }
 

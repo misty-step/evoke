@@ -1,9 +1,12 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { evidenceStatus, LineScrubber, parseTranscript, parseRunArgs, commandString } from '../src/run.mjs';
-import { isolatedEnv, runCli } from './helpers/cli.mjs';
+import { evidenceStatus, LineScrubber, parseTranscript, parseRunArgs, commandString, buildRunScript, packStage } from '../src/run.mjs';
+import { createBoat, PULL_CHUNK_BYTES } from '../src/boat.mjs';
+import { FAKE_BOAT, isolatedEnv, runCli } from './helpers/cli.mjs';
 import { makeRemote } from './helpers/gitrepo.mjs';
 import { startEdge, TEST_SECRETS } from './helpers/edge.mjs';
 
@@ -199,4 +202,148 @@ test('evoke sql and evoke events work against the edge; writes are refused clien
   const noToken = await runCli(['sql', 'SELECT 1'], envFor({ EVOKE_API_TOKEN: '' }));
   assert.equal(noToken.code, 1);
   assert.match(noToken.stderr, /EVOKE_API_TOKEN/);
+});
+
+/** A fake-boat sandbox with a populated home, driven in-process via createBoat. */
+async function withFakeSandbox(fn, extraEnv = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'evoke-pull-test-'));
+  const id = 'sbx_pulltest';
+  const home = join(root, id, 'home');
+  mkdirSync(home, { recursive: true });
+  const saved = {};
+  const env = { FAKE_BOAT_ROOT: root, ...extraEnv };
+  for (const [k, v] of Object.entries(env)) { saved[k] = process.env[k]; process.env[k] = v; }
+  try {
+    return await fn({ boat: createBoat({ boatBin: FAKE_BOAT }), id, home, root });
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const pullDirs = () => readdirSync('/tmp').filter((f) => f.startsWith('.evoke-pull-'));
+
+test('copyFrom pulls a directory in chunks over boat exec --json, verifies it, and cleans up the VM', async () => {
+  const before = pullDirs();
+  await withFakeSandbox(async ({ boat, id, home, root }) => {
+    const src = join(home, 'out');
+    mkdirSync(join(src, 'nested', 'deeper'), { recursive: true });
+    const big = randomBytes(PULL_CHUNK_BYTES * 2); // incompressible: base64 spans >= 3 chunks
+    writeFileSync(join(src, 'nested', 'deeper', 'big.bin'), big);
+    writeFileSync(join(src, 'notes.txt'), 'hello from the VM\n');
+    const dest = join(root, 'local-out');
+    const res = await boat.copyFrom(id, src, dest);
+    assert.ok(res.chunks >= 3, `expected a multi-chunk pull, got ${res.chunks}`);
+    assert.deepEqual(readFileSync(join(dest, 'nested', 'deeper', 'big.bin')), big);
+    assert.equal(readFileSync(join(dest, 'notes.txt'), 'utf8'), 'hello from the VM\n');
+    const log = readFileSync(join(root, 'events.log'), 'utf8');
+    assert.equal((log.match(/--json cat$/gm) || []).length, res.chunks, 'one boat exec --json cat per chunk');
+    assert.match(log, /--json rm$/m, 'VM temp dir removed');
+    assert.doesNotMatch(log, /^scp /m, 'no SSH/scp');
+  });
+  assert.deepEqual(pullDirs(), before, '/tmp/.evoke-pull-* cleaned up');
+});
+
+test('copyFrom: empty dir yields an empty local dir; missing dir and truncated chunks fail closed', async () => {
+  const before = pullDirs();
+  await withFakeSandbox(async ({ boat, id, home, root }) => {
+    mkdirSync(join(home, 'empty'));
+    const dest = join(root, 'empty-local');
+    assert.deepEqual(await boat.copyFrom(id, join(home, 'empty'), dest), { chunks: 0, bytes: 0 });
+    assert.deepEqual(readdirSync(dest), []);
+    await assert.rejects(boat.copyFrom(id, join(home, 'nope'), join(root, 'x')), /no such directory/);
+  });
+  await withFakeSandbox(async ({ boat, id, home, root }) => {
+    mkdirSync(join(home, 'out'));
+    writeFileSync(join(home, 'out', 'big.bin'), randomBytes(PULL_CHUNK_BYTES));
+    await assert.rejects(boat.copyFrom(id, join(home, 'out'), join(root, 'dest')), /truncated/);
+    assert.match(readFileSync(join(root, 'events.log'), 'utf8'), /--json rm$/m, 'cleanup runs even on failure');
+  }, { FAKE_BOAT_TRUNCATE_AT: '1000' });
+  assert.deepEqual(pullDirs(), before);
+});
+
+test('--prompt and --stage parse strictly and fail closed on missing inputs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'evoke-args-'));
+  try {
+    const prompt = join(dir, 'task.md');
+    writeFileSync(prompt, 'do the thing\n');
+    mkdirSync(join(dir, 'stage'));
+    const o = parseRunArgs(['acme/example', '--prompt', prompt, '--stage', join(dir, 'stage'), '--', 'true']);
+    assert.equal(o.prompt, 'do the thing\n');
+    assert.equal(o.stage, join(dir, 'stage'));
+    assert.throws(() => parseRunArgs(['acme/example', '--prompt', join(dir, 'missing.md'), '--', 'true']), /--prompt file not found/);
+    assert.throws(() => parseRunArgs(['acme/example', '--prompt', join(dir, 'stage'), '--', 'true']), /--prompt must be a file/);
+    writeFileSync(join(dir, 'blank.md'), '  \n');
+    assert.throws(() => parseRunArgs(['acme/example', '--prompt', join(dir, 'blank.md'), '--', 'true']), /--prompt file is empty/);
+    assert.throws(() => parseRunArgs(['acme/example', '--stage', join(dir, 'missing'), '--', 'true']), /--stage directory not found/);
+    assert.throws(() => parseRunArgs(['acme/example', '--stage', prompt, '--', 'true']), /--stage must be a directory/);
+    assert.throws(() => parseRunArgs(['acme/example', '--prompt']), /--prompt needs a value/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('buildRunScript unpacks the stage before the command; packStage enforces its size limit', async () => {
+  const args = { runId: 'run_x', repo: 'acme/example', url: 'https://example.invalid/r.git', baseSha: 'a'.repeat(40), ref: 'main', command: 'true', outDir: '/tmp/o' };
+  const plain = buildRunScript(args);
+  assert.doesNotMatch(plain, /EVOKE_STAGE_DIR|EVOKE_PROMPT_FILE/);
+  const script = buildRunScript({ ...args, stage: true, prompt: true });
+  assert.match(script, /^export EVOKE_STAGE_DIR="\$HOME\/\.evoke\/stage"$/m);
+  assert.match(script, /^export EVOKE_PROMPT_FILE="\$HOME\/\.evoke\/prompt\.md"$/m);
+  const unpack = script.indexOf('mkdir -p "$EVOKE_STAGE_DIR" && tar -C "$EVOKE_STAGE_DIR" -xzf "$HOME/.evoke/stage.tar.gz"');
+  assert.ok(unpack !== -1 && unpack < script.indexOf('__EVOKE_BEGIN__'), 'stage unpacked before the command');
+
+  const dir = mkdtempSync(join(tmpdir(), 'evoke-stage-'));
+  try {
+    mkdirSync(join(dir, 'src'));
+    writeFileSync(join(dir, 'src', 'noise.bin'), randomBytes(64 * 1024));
+    const ok = await packStage(join(dir, 'src'), join(dir, 'ok.tgz'));
+    assert.equal(ok.sha256.length, 64);
+    assert.ok(ok.bytes > 64 * 1024);
+    await assert.rejects(packStage(join(dir, 'src'), join(dir, 'big.tgz'), { maxBytes: 1024 }), /over the 1024-byte limit/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('evoke run --prompt --stage: prompt (scrubbed) and stage land in the VM before the command runs', async () => {
+  const env = envFor();
+  const work = join(env.EVOKE_STATE_DIR, '..', 'inputs');
+  mkdirSync(join(work, 'stage', 'sub'), { recursive: true });
+  writeFileSync(join(work, 'stage', 'sub', 'fixture.txt'), 'staged-fixture-ok\n');
+  writeFileSync(join(work, 'stage', 'top.json'), '{"n":1}\n');
+  const gh = fakeGh();
+  writeFileSync(join(work, 'task.md'), `PROMPT-BODY-OK\ntoken ${gh}\n`);
+  const cmd = [
+    'set -e',
+    'test -f package.json',
+    'cat "$EVOKE_STAGE_DIR/sub/fixture.txt"',
+    'test -f "$EVOKE_STAGE_DIR/top.json"',
+    'cat "$EVOKE_PROMPT_FILE"',
+    'cp "$EVOKE_STAGE_DIR/top.json" "$EVOKE_OUT/top.json"',
+  ].join('\n');
+  const r = await runCli(['run', 'acme/example@main', '--record', '--prompt', join(work, 'task.md'), '--stage', join(work, 'stage'), '--json', '--', cmd], env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.json.exit_code, 0);
+  assert.equal(r.json.evidence_status, 'verified');
+  assert.deepEqual(r.json.artifacts.map((a) => a.filename), ['top.json']);
+  assert.equal(r.json.meta.prompt_sha256.length, 64);
+  assert.equal(r.json.meta.stage.sha256.length, 64);
+  assert.ok(r.json.meta.stage.bytes > 0);
+  assert.equal(r.stderr.includes(gh), false);
+  const [row] = edge.env.DB.query('SELECT output_text FROM runs WHERE run_id = ?', r.json.run_id);
+  assert.match(row.output_text, /staged-fixture-ok/);
+  assert.match(row.output_text, /PROMPT-BODY-OK\ntoken \[REDACTED:github_token\]/, 'prompt uploaded scrubbed');
+  assert.deepEqual(readdirSync(env.FAKE_BOAT_ROOT).filter((f) => f.startsWith('sbx_')), [], 'VM gone');
+});
+
+test('evoke run with a missing --prompt or --stage exits 2 and never boots a VM', async () => {
+  const env = envFor();
+  const missingPrompt = await runCli(['run', 'acme/example@main', '--prompt', join(env.EVOKE_STATE_DIR, 'nope.md'), '--', 'true'], env);
+  assert.equal(missingPrompt.code, 2);
+  assert.match(missingPrompt.stderr, /--prompt file not found/);
+  const missingStage = await runCli(['run', 'acme/example@main', '--stage', join(env.EVOKE_STATE_DIR, 'nope'), '--json', '--', 'true'], env);
+  assert.equal(missingStage.code, 2);
+  assert.match(missingStage.json.error, /--stage directory not found/);
+  assert.equal(existsSync(join(env.FAKE_BOAT_ROOT, 'events.log')), false, 'no boat call at all');
 });

@@ -3,6 +3,8 @@
 // leak a VM forever.
 
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
 
 /** Spawn a process, optionally streaming output; resolves { code, stdout, stderr }. */
 export function runProcess(bin, args, { onStdout, onStderr, input, timeoutMs = 0, signal, env } = {}) {
@@ -52,6 +54,75 @@ export function extractSandboxId(text) {
   return null;
 }
 
+export const PULL_CHUNK_BYTES = 45_000;
+const PULL_MARK = '__EVOKE_PULL__';
+const PULL_DIR_RE = /^\/tmp\/\.evoke-pull-\d+$/;
+
+// Runs in the VM with "$1" = the directory to pull. Prints one marker line:
+//   __EVOKE_PULL__ <workdir> <chunks> <sha256 of the tar.gz>
+// An existing but empty directory prints 0 chunks; a missing one exits 3.
+const PULL_PACK_SCRIPT = `set -euo pipefail
+src="$1"
+[ -d "$src" ] || { echo "evoke-pull: $src: no such directory" >&2; exit 3; }
+if [ -z "$(find "$src" -mindepth 1 -print -quit)" ]; then echo "${PULL_MARK} - 0 -"; exit 0; fi
+d="/tmp/.evoke-pull-$$"
+rm -rf "$d"; mkdir -p "$d"
+trap 'rm -rf "$d"' ERR
+tar -czf "$d/pull.tgz" -C "$src" .
+sum=$(sha256sum "$d/pull.tgz" | cut -d' ' -f1)
+base64 -w0 "$d/pull.tgz" | split -b ${PULL_CHUNK_BYTES} -a 4 -d - "$d/chunk_"
+rm -f "$d/pull.tgz"
+n=$(find "$d" -maxdepth 1 -name 'chunk_*' | wc -l)
+echo "${PULL_MARK} $d $n $sum"
+`;
+
+/** `boat exec --json <id> -- argv...`; resolves the parsed JSON result. */
+async function execJson(bin, base, id, argv, { timeout = 300 } = {}) {
+  const res = await runProcess(bin, [...base, 'exec', '--json', '--timeout', String(timeout), id, '--', ...argv]);
+  let doc = null;
+  try { doc = JSON.parse(res.stdout); } catch { /* handled below */ }
+  if (!doc || typeof doc !== 'object' || typeof doc.stdout !== 'string') {
+    throw new Error(`boat exec --json returned no result (${res.code}): ${(res.stderr || res.stdout).trim().split('\n').pop() || 'empty output'}`);
+  }
+  return doc;
+}
+
+async function pullDir({ bin, base, id, remotePath, localPath }) {
+  const pack = await execJson(bin, base, id, ['bash', '-c', PULL_PACK_SCRIPT, 'evoke-pull', remotePath]);
+  if (pack.exitCode !== 0) {
+    throw new Error(`boat pull of ${remotePath} failed (${pack.exitCode}): ${String(pack.stderr || '').trim().split('\n').pop() || 'no output'}`);
+  }
+  const line = pack.stdout.split('\n').find((l) => l.startsWith(`${PULL_MARK} `));
+  const [, dir, countText, sum] = line ? line.trim().split(' ') : [];
+  const count = Number(countText);
+  if (!line || !Number.isInteger(count) || count < 0) throw new Error(`boat pull of ${remotePath}: unexpected pack output`);
+  mkdirSync(localPath, { recursive: true });
+  if (count === 0) return { chunks: 0, bytes: 0 };
+  if (!PULL_DIR_RE.test(dir) || !/^[0-9a-f]{64}$/.test(sum)) throw new Error(`boat pull of ${remotePath}: unexpected pack output`);
+
+  try {
+    const parts = [];
+    for (let i = 0; i < count; i += 1) {
+      const chunk = `${dir}/chunk_${String(i).padStart(4, '0')}`;
+      const r = await execJson(bin, base, id, ['cat', chunk], { timeout: 120 });
+      if (r.exitCode !== 0) throw new Error(`boat pull: reading ${chunk} failed (${r.exitCode}): ${String(r.stderr || '').trim()}`);
+      if (r.stdoutTruncated === true) throw new Error(`boat pull: ${chunk} was truncated by boat exec`);
+      if (i < count - 1 ? r.stdout.length !== PULL_CHUNK_BYTES : r.stdout.length === 0 || r.stdout.length > PULL_CHUNK_BYTES) {
+        throw new Error(`boat pull: ${chunk} has unexpected length ${r.stdout.length}`);
+      }
+      parts.push(r.stdout);
+    }
+    const tgz = Buffer.from(parts.join(''), 'base64');
+    const got = createHash('sha256').update(tgz).digest('hex');
+    if (got !== sum) throw new Error(`boat pull of ${remotePath}: sha256 mismatch (${got} != ${sum})`);
+    const x = await runProcess('tar', ['-xzf', '-', '-C', localPath], { input: tgz });
+    if (x.code !== 0) throw new Error(`tar extract failed (${x.code}): ${x.stderr.trim().split('\n').pop()}`);
+    return { chunks: count, bytes: tgz.length };
+  } finally {
+    await execJson(bin, base, id, ['rm', '-rf', dir], { timeout: 60 }).catch(() => {});
+  }
+}
+
 export function createBoat(cfg) {
   const bin = cfg.boatBin || 'boat';
   const base = ['--no-update'];
@@ -72,9 +143,13 @@ export function createBoat(cfg) {
     exec(id, command, opts = {}) {
       return runProcess(bin, [...base, 'exec', id, '--timeout', '0', '--stream', '--', 'bash', '-lc', command], opts);
     },
+    /**
+     * Pull a directory out of the VM over the Boat API only (no SSH/scp):
+     * pack it to base64 chunks in the VM, `cat` each chunk through
+     * `boat exec --json`, verify the sha256, and untar locally.
+     */
     async copyFrom(id, remotePath, localPath) {
-      const res = await runProcess(bin, [...base, 'scp', '-r', `${id}:${remotePath}`, localPath]);
-      if (res.code !== 0) throw new Error(`boat scp failed (${res.code}): ${res.stderr.trim().split('\n').pop()}`);
+      return pullDir({ bin, base, id, remotePath, localPath });
     },
     prompt(id, { provider, model, effort, text }, opts = {}) {
       return runProcess(bin, [...base, 'prompt', id, '--new', '--provider', provider, '--model', model, '--reasoning-effort', effort, '--', text], opts);

@@ -17,7 +17,10 @@ export const VERSION = '0.1.0';
 const HELP = `evoke ${VERSION} - self-recording execution and a universal cloud Record
 
 Usage:
-  evoke run <owner/repo@ref> [--seat <name>] [--skills <a,b>] [--record] [--ttl <sec>] [--dry-run] [--json] -- <cmd...>
+  evoke run <owner/repo@ref> [--seat <name>] [--skills <a,b>] [--prompt <file>] [--stage <dir>] [--record]
+            [--ttl <sec>] [--dry-run] [--json] -- <cmd...>
+      --prompt <file>  upload <file> (scrubbed) to the VM as $EVOKE_PROMPT_FILE
+      --stage <dir>    tar <dir> (max 32 MiB gzipped) and unpack it in the VM at $EVOKE_STAGE_DIR
   evoke put <file> [--run <id>] [--kind video|screenshot|log|blob] [--json]
   evoke sql "<SELECT ...>" [--json | --table]
   evoke events [--since <cursor>] [--type <type>] [--limit <n>] [--ack <id>] [--json]
