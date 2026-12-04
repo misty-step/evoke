@@ -1,4 +1,4 @@
-// `evoke sync <persephone|serenity>`: incremental transcript shipper.
+// `evoke sync <server|desktop>`: incremental transcript shipper.
 //
 // Reads agent `.jsonl` session transcripts from a byte-offset cursor, scrubs
 // every byte through src/scrub.mjs, uploads the scrubbed raw chunk to
@@ -25,8 +25,8 @@ export const HARNESS_DIRS = Object.freeze({
 });
 
 export const HOST_PRESETS = Object.freeze({
-  persephone: Object.freeze(['claude', 'codex']),
-  serenity: Object.freeze(['claude', 'codex', 'agy']),
+  server: Object.freeze(['claude', 'codex']),
+  desktop: Object.freeze(['claude', 'codex', 'agy']),
 });
 
 export function parseSyncArgs(argv) {

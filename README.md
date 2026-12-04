@@ -1,6 +1,6 @@
 # evoke
 
-Self-recording execution, a universal cloud Record, an edge event bus, and deterministic council/duel shapes.
+Self-recording execution, a universal cloud Record, an edge event bus with one `Event → Rule → Run` primitive, and deterministic council/duel shapes.
 
 **Run from a ref. Record what it proves.** evoke boots a disposable VM at an exact commit, scrubs every byte that leaves it, and files the run in one cloud Record you can query from anywhere.
 
@@ -36,13 +36,19 @@ evoke put demo.mp4 --run run_0mx9drgiq536890fb80f14022 --kind video
 
 # 2. Query the Record read-only from any host or VM, and ship transcripts.
 evoke sql "SELECT run_id, exit_code, evidence_status FROM runs WHERE repo = 'acme/example' LIMIT 5"
-evoke sync persephone --once
+evoke sync server --once
 
 # 3. Read the edge event bus from a cursor, then acknowledge.
 evoke events --since 0 --type feedback.created --json
 evoke events --ack scry:fb_7
 
-# 4. Fixed shapes.
+# 4. Event -> Rule -> Run: declarative, versioned, append-only rules.
+evoke rules apply -f examples/evoke.yaml --dry-run
+evoke rules apply -f examples/evoke.yaml
+evoke rules list --all
+evoke rules disable feedback-triage
+
+# 5. Fixed shapes.
 evoke council --question "Ship v0.1 today?" --dry-run --json
 evoke duel --repo acme/example@v1.0 --vary skills \
   --a 'cmd=npm test,skills=tdd' --b 'cmd=npm test,skills=tdd-v2' --dry-run
@@ -82,16 +88,65 @@ The seats are a frozen constant in [`src/council.mjs`](src/council.mjs): `claude
 
 Arm specs are `key=value` pairs (`cmd=npm test,skills=tdd+lint`) or JSON (`{"cmd":"npm test","skills":["tdd"]}`).
 
+### `evoke rules`: Event → Rule → Run
+
+Webhooks, cron ticks, studio loops, and repo audits are one primitive. An **event** arrives at the edge from one of six sources, a **rule** matches it, and a **run** is queued:
+
+| Source | Arrives via |
+| --- | --- |
+| `git` | `POST /v1/webhooks/github` (HMAC), type `push`, `pull_request.opened`, … |
+| `sentry` | `POST /v1/webhooks/sentry` (HMAC), type `issue.created`, … |
+| `feedback` | `POST /v1/webhooks/scry` (HMAC), type `feedback.created` |
+| `clock` | the Worker's cron triggers, type `clock.daily_reflect`, `clock.agy_canary` |
+| `mirari`, `verdict` | `POST /v1/events` with the bearer token and `"source": "mirari"` / `"verdict"` (any other service may use its own source name) |
+
+`git`, `sentry`, `feedback`, and `clock` are reserved: only a verified signature or the Worker's own cron can produce them.
+
+Rules live in a declarative file, [`examples/evoke.yaml`](examples/evoke.yaml):
+
+```yaml
+schema: evoke.rules/v1
+rules:
+  - id: api-tests-on-main
+    source: git                 # git | mirari | sentry | feedback | clock | verdict | *
+    event: push                 # exact type, "prefix.*", or "*"
+    repo: acme/api              # optional: owner/repo or owner/*
+    filter:                     # optional: dotted payload path -> value or [values]
+      ref: refs/heads/main
+    action:                     # run (target + cmd) | council (preset or question) | duel (target + preset, or vary/a/b)
+      kind: run
+      target: acme/api@main
+      cmd: npm test
+```
+
+```sh
+evoke rules apply -f evoke.yaml [--prune] [--dry-run] [--json]
+evoke rules add --id <id> --source <src> --event <type> [--repo <owner/repo>] --action-kind <run|council|duel> \
+  [--target <repo@ref>] [--cmd <cmd>] [--preset <p>] [--filter <path=value>]... [--json]
+evoke rules list [--all] [--source <src>] [--json]
+evoke rules disable <rule_id> [--json]
+evoke rules validate -f evoke.yaml            # offline; for CI
+```
+
+- **Fail closed.** The parser is a zero-dependency YAML subset (JSON is accepted too). An unknown key, a missing field, a wrong `schema`, or an unsupported YAML feature (anchors, tags, block scalars) exits 2 before anything is sent, and the edge validates again with the same module, [`src/rules.mjs`](src/rules.mjs).
+- **Append-only versions.** Every change appends a `(rule_id, version)` row to `rule_versions`; triggers reject `UPDATE` and `DELETE`. `apply` is idempotent: a rule gets a new version only when its definition changes. `--prune` appends a `disabled` version for every active rule the file omits. `disable` appends a `disabled` version and never deletes history. Re-applying a disabled rule appends a new `active` version. Each version carries the SHA-256 of the file that produced it, and every version is indexed in `record_fts`.
+- **Dispatch.** When an event is first recorded, every rule whose latest version is `active` and matches `(source, event_type, repo, filter)` gets one `rule_dispatches` row with `status: 'queued'`. Redeliveries never dispatch twice. A scheduler reads `GET /v1/dispatches` (or `evoke sql`) and runs the action.
+
+```sh
+evoke sql "SELECT d.rule_id, d.rule_version, e.source, e.event_type, d.status
+           FROM rule_dispatches d JOIN events e ON e.seq = d.event_seq ORDER BY d.event_seq DESC LIMIT 10"
+```
+
 ### `evoke sync`
 
-`evoke sync persephone` ships `~/.claude/projects` and `~/.codex/sessions`. `evoke sync serenity` also ships `~/.gemini/antigravity` (agy). `--dir <path> --harness <name>` points at any folder of `.jsonl` files. Each pass works like this:
+`evoke sync server` ships `~/.claude/projects` and `~/.codex/sessions`. `evoke sync desktop` also ships `~/.gemini/antigravity` (agy). `--dir <path> --harness <name>` points at any folder of `.jsonl` files. Each pass works like this:
 
 - Reads new bytes from a per-file byte-offset cursor, and only complete lines.
 - Scrubs the chunk. Uploads the raw chunk to `/v1/blobs` and an indexed text extract to `/v1/transcripts`.
 - Advances the cursor **only after both requests are acknowledged**.
 - On failure, queues the unsent requests in the outbox, with the cursor move attached to the last one. The file is not re-read until that entry is delivered, so chunks are never skipped or duplicated.
 
-On macOS, [`scripts/install-serenity-sync.sh`](scripts/install-serenity-sync.sh) installs a LaunchAgent that runs `evoke sync serenity --once` every 5 minutes (`--print` to inspect, `--uninstall` to remove).
+On macOS, [`scripts/install-desktop-sync.sh`](scripts/install-desktop-sync.sh) installs a LaunchAgent that runs `evoke sync desktop --once` every 5 minutes (`--print` to inspect, `--uninstall` to remove).
 
 ## The canonical scrubber
 
@@ -116,15 +171,17 @@ On macOS, [`scripts/install-serenity-sync.sh`](scripts/install-serenity-sync.sh)
 | `POST /v1/blobs`, `GET /v1/blobs/:sha256` | Bearer | Content-addressed R2; text is scrubbed before hashing |
 | `POST /v1/transcripts` | Bearer | Scrubbed, idempotent by `transcript_id` |
 | `POST /v1/sql` | Bearer | Read-only guard (shared with the CLI); single statement; returns `{ columns, rows, row_count }` |
-| `GET /v1/events`, `POST /v1/events`, `POST /v1/events/:id/ack` | Bearer | Cursor pagination (`since`, `type`, `limit`, `pending`) |
-| `POST /v1/webhooks/github` | HMAC `X-Hub-Signature-256` | |
-| `POST /v1/webhooks/sentry` | HMAC `Sentry-Hook-Signature` | |
-| `POST /v1/webhooks/scry` | HMAC `X-Scry-Signature` | e.g. `feedback.created` |
-| cron `30 8 * * *` / `0 */6 * * *` | | `schedule.daily_reflect` / `schedule.agy_canary` events |
+| `GET /v1/events`, `POST /v1/events`, `POST /v1/events/:id/ack` | Bearer | Cursor pagination (`since`, `type`, `limit`, `pending`). `POST` takes an optional `source` (e.g. `mirari`, `verdict`); webhook and clock sources are reserved |
+| `GET /v1/rules` (`?history=1`, `source`, `rule_id`, `status`), `POST /v1/rules`, `POST /v1/rules/apply`, `POST /v1/rules/:id/disable` | Bearer | Append-only rule versions; `apply` takes `{ schema, rules, prune, dry_run, yaml_sha256 }` |
+| `GET /v1/dispatches` (`status`, `rule_id`, `since`, `limit`) | Bearer | Queued `Event → Rule → Run` dispatches, joined with their event and rule action |
+| `POST /v1/webhooks/github` | HMAC `X-Hub-Signature-256` | source `git` |
+| `POST /v1/webhooks/sentry` | HMAC `Sentry-Hook-Signature` | source `sentry` |
+| `POST /v1/webhooks/scry` | HMAC `X-Scry-Signature` | source `feedback`, e.g. `feedback.created` |
+| cron `30 8 * * *` / `0 */6 * * *` | | source `clock`: `clock.daily_reflect` / `clock.agy_canary` events |
 
 The bearer token and HMAC signatures are compared in constant time. A missing server secret fails closed with 503. Every other GET is served from `site/` with a strict CSP, `nosniff`, `X-Frame-Options: DENY`, and `strict-origin-when-cross-origin`.
 
-Schema: [`worker/migrations/0001_init.sql`](worker/migrations/0001_init.sql). The tables are `runs`, `events`, `transcripts`, and `artifacts`, plus a `record_fts` FTS5 index (porter, unicode61) that triggers keep in sync on every insert.
+Schema: [`worker/migrations/0001_init.sql`](worker/migrations/0001_init.sql) and [`0002_rules.sql`](worker/migrations/0002_rules.sql). The tables are `runs`, `events`, `transcripts`, `artifacts`, `rule_versions` (append-only), and `rule_dispatches`, plus a `record_fts` FTS5 index (porter, unicode61) that triggers keep in sync on every insert.
 
 ```sh
 npm install
@@ -145,13 +202,14 @@ npm test
 - Every scrubber family
 - Remote ref resolution against a real bare repo, including annotated and nested tags
 - The frozen council roster and duel `diff_count == 1` enforcement
-- The Worker, run against an in-memory D1 (`node:sqlite` with the real migration and FTS5) and an in-memory R2
+- The Worker, run against an in-memory D1 (`node:sqlite` with the real migrations and FTS5) and an in-memory R2
+- `evoke.yaml` parsing and fail-closed validation, append-only rule versioning (`add` v1 → unchanged `apply` → modified `apply` v2 → `disable` v3), `Event → Rule → Run` dispatch across all six sources, disabled rules skipped, and `evoke sql` over `rule_versions` and `rule_dispatches`
 - End-to-end `evoke run` through a fake Boat binary: ACK before teardown, outbox on outage, and evidence states
 - The sync cursor and outbox contract
 
 ## Boundaries
 
-evoke owns execution from a ref, the Record, the scrubber, the edge event bus, and the council and duel shapes. It does not schedule agents (overmind), keep long-lived memory (supercortex), author skills (spellbook), judge outcomes (verdict), or reflect on the Record (mirari).
+evoke owns execution from a ref, the Record, the scrubber, the edge event bus, the `Event → Rule → Run` rules and their dispatch queue, and the council and duel shapes. It does not schedule agents (overmind), keep long-lived memory, author skills (spellbook), judge outcomes (verdict), or reflect on the Record (mirari).
 
 ## License
 

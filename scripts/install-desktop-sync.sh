@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Install (or remove) a macOS LaunchAgent that runs `evoke sync serenity --once`
+# Install (or remove) a macOS LaunchAgent that runs `evoke sync desktop --once`
 # every few minutes. It ships local claude / codex / agy transcripts through the
 # same scrubbed /v1/transcripts pipeline as every other host.
 #
-#   scripts/install-serenity-sync.sh              install and load
-#   scripts/install-serenity-sync.sh --print      print the plist only
-#   scripts/install-serenity-sync.sh --uninstall  unload and remove
+#   scripts/install-desktop-sync.sh              install and load
+#   scripts/install-desktop-sync.sh --print      print the plist only
+#   scripts/install-desktop-sync.sh --uninstall  unload and remove
 #
 # Secrets are never written here. The agent reads EVOKE_URL / EVOKE_API_TOKEN
 # from ~/.config/evoke/evoke.env (chmod 600) at run time.
@@ -18,7 +18,7 @@ LOG="$HOME/Library/Logs/evoke-sync.log"
 ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/evoke/evoke.env"
 MODE="${1:-install}"
 
-die() { echo "install-serenity-sync: $*" >&2; exit 1; }
+die() { echo "install-desktop-sync: $*" >&2; exit 1; }
 
 case "$INTERVAL" in ''|*[!0-9]*) die "EVOKE_SYNC_INTERVAL must be a number of seconds" ;; esac
 [ "$INTERVAL" -ge 60 ] || die "EVOKE_SYNC_INTERVAL must be at least 60"
@@ -49,13 +49,12 @@ plist() {
     <string>$node</string>
     <string>$evoke</string>
     <string>sync</string>
-    <string>serenity</string>
+    <string>desktop</string>
     <string>--once</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>$path</string>
-    <key>EVOKE_HOST</key><string>serenity</string>
   </dict>
   <key>StartInterval</key><integer>$INTERVAL</integer>
   <key>RunAtLoad</key><true/>
@@ -101,7 +100,7 @@ case "$MODE" in
     launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$PLIST"
     launchctl kickstart -k "gui/$(id -u)/$LABEL" || true
-    echo "installed $LABEL: evoke sync serenity --once every ${INTERVAL}s (log: $LOG)"
+    echo "installed $LABEL: evoke sync desktop --once every ${INTERVAL}s (log: $LOG)"
     ;;
   *)
     die "usage: $0 [--print | --uninstall]"

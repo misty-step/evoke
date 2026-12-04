@@ -3,11 +3,13 @@
 // in-memory R2. The CLI under test talks to it exactly as it would to the edge.
 
 import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import worker from '../../worker/src/index.mjs';
 
-const MIGRATION = new URL('../../worker/migrations/0001_init.sql', import.meta.url);
+const MIGRATIONS_DIR = new URL('../../worker/migrations/', import.meta.url);
+/** Every migration, applied in order, exactly as `wrangler d1 migrations apply` would. */
+export const MIGRATIONS = readdirSync(MIGRATIONS_DIR).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
 
 class D1Statement {
   constructor(db, sql, args = []) {
@@ -55,7 +57,7 @@ class D1Statement {
 export class D1Stub {
   constructor() {
     this.db = new DatabaseSync(':memory:');
-    this.db.exec(readFileSync(MIGRATION, 'utf8'));
+    for (const f of MIGRATIONS) this.db.exec(readFileSync(new URL(f, MIGRATIONS_DIR), 'utf8'));
   }
   prepare(sql) {
     return new D1Statement(this.db, sql);

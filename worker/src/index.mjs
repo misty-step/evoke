@@ -1,12 +1,17 @@
 // evoke edge Worker: the cloud Record (D1 + FTS5 + R2), the edge event bus,
-// HMAC-verified webhook ingress, cron schedules, and the public site.
+// HMAC-verified webhook ingress, cron schedules, the Event -> Rule -> Run
+// engine, and the public site.
 //
-// The secret scrubber, SQL guard, and crypto helpers are the exact modules
-// the CLI uses; Wrangler bundles them from ../../src.
+// The secret scrubber, SQL guard, crypto helpers, and rule model are the exact
+// modules the CLI uses; Wrangler bundles them from ../../src.
 
 import { scrub, scrubValue, isTextLike } from '../../src/scrub.mjs';
 import { checkReadOnlySql } from '../../src/sqlguard.mjs';
 import { sha256Hex, timingSafeEqualStr, verifyHmacSha256 } from '../../src/hash.mjs';
+import {
+  EVENT_SOURCE_RE, RESERVED_SOURCES, RULE_ID_RE, RULE_SOURCES, RulesError,
+  definitionKey, matchRule, rowToRule, validateDocument, validateRule,
+} from '../../src/rules.mjs';
 
 const EVIDENCE = new Set(['verified', 'unverified', 'failed', 'none']);
 const ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -17,8 +22,8 @@ const MAX_BLOB = 50 * 1024 * 1024;
 const MAX_SQL_ROWS = 1000;
 
 const CRONS = Object.freeze({
-  '30 8 * * *': 'schedule.daily_reflect',
-  '0 */6 * * *': 'schedule.agy_canary',
+  '30 8 * * *': 'clock.daily_reflect',
+  '0 */6 * * *': 'clock.agy_canary',
 });
 
 const SITE_CSP = [
@@ -72,6 +77,14 @@ function withSiteHeaders(res) {
 }
 
 const now = () => new Date().toISOString();
+
+function decodeSegment(seg) {
+  try {
+    return decodeURIComponent(seg);
+  } catch {
+    throw new HttpError(400, 'malformed path segment');
+  }
+}
 
 async function readText(request, limit) {
   const declared = Number(request.headers.get('content-length') || 0);
@@ -284,13 +297,23 @@ async function postSql(request, env) {
 
 // ---------------------------------------------------------------- events
 
+/**
+ * Append an event (idempotent by event_id). On first arrival, every matching
+ * active rule gets a queued dispatch: Event -> Rule -> Run.
+ */
 async function insertEvent(env, { event_id, source, event_type, repo = null, payload = {} }) {
   const { value } = scrubValue(payload);
+  const storedRepo = optStr(repo, 200);
   const res = await env.DB.prepare(
     'INSERT OR IGNORE INTO events (event_id, source, event_type, repo, payload_json) VALUES (?, ?, ?, ?, ?)',
-  ).bind(event_id, source, event_type, optStr(repo, 200), JSON.stringify(value).slice(0, 256 * 1024)).run();
+  ).bind(event_id, source, event_type, storedRepo, JSON.stringify(value).slice(0, 256 * 1024)).run();
   const row = await env.DB.prepare('SELECT seq FROM events WHERE event_id = ?').bind(event_id).first();
-  return { seq: row?.seq ?? null, duplicate: (res.meta?.changes ?? 0) === 0 };
+  const duplicate = (res.meta?.changes ?? 0) === 0;
+  const seq = row?.seq ?? null;
+  const dispatches = !duplicate && seq != null
+    ? await dispatchRules(env, { seq, source, event_type, repo: storedRepo, payload: value })
+    : [];
+  return { seq, duplicate, dispatches };
 }
 
 async function listEvents(url, env) {
@@ -317,12 +340,26 @@ async function listEvents(url, env) {
   return json({ events, next_cursor: events.length ? events[events.length - 1].seq : since, has_more: events.length === limit });
 }
 
+// First-class event emission for any service holding the bearer token
+// (mirari, verdict, ...). Webhook and clock sources are reserved: only a
+// verified signature or the Worker's own cron can produce them.
 async function postEvent(request, env) {
   const body = await readJson(request);
   if (!TYPE_RE.test(body.event_type || '')) throw new HttpError(400, 'event_type is required');
-  const eventId = body.event_id && ID_RE.test(body.event_id) ? `evoke:${body.event_id}` : `evoke:${crypto.randomUUID()}`;
-  const r = await insertEvent(env, { event_id: eventId, source: 'evoke', event_type: body.event_type, repo: body.repo, payload: body.payload || {} });
-  return json({ ok: true, ack: true, event_id: eventId, ...r }, r.duplicate ? 200 : 201);
+  const source = body.source == null || body.source === '' ? 'evoke' : body.source;
+  if (typeof source !== 'string' || !EVENT_SOURCE_RE.test(source)) throw new HttpError(400, 'source must match [a-z][a-z0-9_-]{0,31}');
+  if (RESERVED_SOURCES.includes(source)) throw new HttpError(400, `source "${source}" is reserved for signed webhooks and the clock`);
+  // repo is stored as owner/repo; an "@ref" suffix (owner/repo@ref specs) is dropped.
+  let repo = null;
+  if (body.repo != null && body.repo !== '') {
+    const m = typeof body.repo === 'string' ? /^([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})(?:@\S{1,255})?$/.exec(body.repo) : null;
+    if (!m) throw new HttpError(400, 'repo must be owner/repo');
+    repo = m[1];
+  }
+  if (body.payload != null && (typeof body.payload !== 'object' || Array.isArray(body.payload))) throw new HttpError(400, 'payload must be an object');
+  const eventId = body.event_id && ID_RE.test(body.event_id) ? `${source}:${body.event_id}` : `${source}:${crypto.randomUUID()}`;
+  const r = await insertEvent(env, { event_id: eventId, source, event_type: body.event_type, repo, payload: body.payload || {} });
+  return json({ ok: true, ack: true, event_id: eventId, source, ...r }, r.duplicate ? 200 : 201);
 }
 
 async function ackEvent(id, env) {
@@ -338,8 +375,11 @@ async function ackEvent(id, env) {
 
 // -------------------------------------------------------------- webhooks
 
+// name -> HMAC secret, signature header, the unified event source, and how
+// to read the delivery id, type, and repo. event_id keeps the ingress name.
 const WEBHOOKS = {
   github: {
+    source: 'git',
     secret: 'GITHUB_WEBHOOK_SECRET',
     header: 'x-hub-signature-256',
     describe: (req, payload) => {
@@ -352,6 +392,7 @@ const WEBHOOKS = {
     },
   },
   sentry: {
+    source: 'sentry',
     secret: 'SENTRY_WEBHOOK_SECRET',
     header: 'sentry-hook-signature',
     describe: (req, payload) => ({
@@ -361,6 +402,7 @@ const WEBHOOKS = {
     }),
   },
   scry: {
+    source: 'feedback',
     secret: 'SCRY_WEBHOOK_SECRET',
     header: 'x-scry-signature',
     describe: (req, payload) => ({
@@ -391,8 +433,8 @@ async function webhook(name, request, env) {
   if (!TYPE_RE.test(type)) return json({ error: 'invalid event type' }, 400);
   const rawId = d.id != null && /^[A-Za-z0-9_.:-]{1,160}$/.test(String(d.id)) ? String(d.id) : (await sha256Hex(body)).slice(0, 40);
   const eventId = `${name}:${rawId}`;
-  const r = await insertEvent(env, { event_id: eventId, source: name, event_type: type, repo: typeof d.repo === 'string' ? d.repo : null, payload });
-  return json({ ok: true, ack: true, event_id: eventId, event_type: type, ...r }, 200);
+  const r = await insertEvent(env, { event_id: eventId, source: hook.source, event_type: type, repo: typeof d.repo === 'string' ? d.repo : null, payload });
+  return json({ ok: true, ack: true, event_id: eventId, source: hook.source, event_type: type, ...r }, 200);
 }
 
 // -------------------------------------------------------------- schedule
@@ -401,7 +443,196 @@ async function recordSchedule(event, env) {
   const type = CRONS[event.cron];
   if (!type) return null;
   const at = new Date(event.scheduledTime || Date.now()).toISOString();
-  return insertEvent(env, { event_id: `${type}:${at}`, source: 'schedule', event_type: type, payload: { cron: event.cron, scheduled_time: at } });
+  return insertEvent(env, { event_id: `${type}:${at}`, source: 'clock', event_type: type, payload: { cron: event.cron, scheduled_time: at } });
+}
+
+// ----------------------------------------------------------------- rules
+//
+// rule_versions is append-only (triggers in 0002_rules.sql reject UPDATE and
+// DELETE). The effective rule is the highest version per rule_id.
+
+const LATEST_SQL = `SELECT rv.* FROM rule_versions rv
+  JOIN (SELECT rule_id, MAX(version) AS v FROM rule_versions GROUP BY rule_id) latest
+    ON latest.rule_id = rv.rule_id AND latest.v = rv.version`;
+
+async function latestRules(env, ruleId = null) {
+  const stmt = ruleId
+    ? env.DB.prepare(`${LATEST_SQL} WHERE rv.rule_id = ?`).bind(ruleId)
+    : env.DB.prepare(`${LATEST_SQL} ORDER BY rv.rule_id`);
+  const { results } = await stmt.all();
+  return new Map(results.map((r) => [r.rule_id, rowToRule(r)]));
+}
+
+/** Scrub secrets out of a validated rule's free text (cmd, question, filter values). */
+function scrubRule(rule) {
+  const { value, redactions } = scrubValue({ filter: rule.filter, action: rule.action });
+  return { rule: { ...rule, filter: value.filter, action: value.action }, redactions };
+}
+
+/** Decide what applying `rule` on top of `latest` means. */
+function planRule(latest, rule) {
+  if (!latest) return { change: 'create', from_version: null, version: 1 };
+  if (definitionKey(latest) === definitionKey(rule)) return { change: 'unchanged', from_version: latest.version, version: latest.version };
+  const change = rule.status === 'disabled' ? (latest.status === 'active' ? 'disable' : 'update') : latest.status === 'disabled' ? 'enable' : 'update';
+  return { change, from_version: latest.version, version: latest.version + 1 };
+}
+
+function insertVersionStmt(env, rule, version, yamlSha, at) {
+  return env.DB.prepare(
+    `INSERT INTO rule_versions (rule_id, version, status, source, event_type, repo, filter_json, action_json, yaml_sha256, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(rule.id, version, rule.status, rule.source, rule.event, rule.repo ?? null, JSON.stringify(rule.filter || {}), JSON.stringify(rule.action), yamlSha ?? null, at);
+}
+
+/** Append versions atomically (D1 batch is one transaction). A racing writer loses with 409. */
+async function appendVersions(env, entries) {
+  if (!entries.length) return;
+  const at = now();
+  try {
+    await env.DB.batch(entries.map((e) => insertVersionStmt(env, e.rule, e.version, e.yaml_sha256, at)));
+  } catch (err) {
+    if (/UNIQUE/i.test(String(err?.message || err))) throw new HttpError(409, 'a rule changed concurrently; re-run to apply on top of the latest version');
+    throw err;
+  }
+}
+
+function asRulesError(fn) {
+  try {
+    return fn();
+  } catch (err) {
+    if (err instanceof RulesError) throw new HttpError(400, err.message);
+    throw err;
+  }
+}
+
+const YAML_SHA_RE = /^[0-9a-f]{64}$/;
+
+async function listRules(url, env) {
+  const history = url.searchParams.get('history') === '1';
+  const source = url.searchParams.get('source');
+  const ruleId = url.searchParams.get('rule_id');
+  const status = url.searchParams.get('status');
+  if (source && !RULE_SOURCES.includes(source)) throw new HttpError(400, `source must be one of ${RULE_SOURCES.join(', ')}`);
+  if (ruleId && !RULE_ID_RE.test(ruleId)) throw new HttpError(400, 'invalid rule_id');
+  if (status && !['active', 'disabled'].includes(status)) throw new HttpError(400, 'status must be active or disabled');
+  const where = [];
+  const args = [];
+  if (source) { where.push('rv.source = ?'); args.push(source); }
+  if (ruleId) { where.push('rv.rule_id = ?'); args.push(ruleId); }
+  if (status) { where.push('rv.status = ?'); args.push(status); }
+  const cond = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+  const sql = history
+    ? `SELECT rv.* FROM rule_versions rv${cond} ORDER BY rv.rule_id, rv.version`
+    : `${LATEST_SQL}${cond} ORDER BY rv.rule_id`;
+  const { results } = await env.DB.prepare(sql).bind(...args).all();
+  return json({ history, rules: results.map(rowToRule) });
+}
+
+async function postRule(request, env) {
+  const body = await readJson(request);
+  const raw = body.rule && typeof body.rule === 'object' ? body.rule : body;
+  const yamlSha = body.yaml_sha256 ?? null;
+  if (yamlSha !== null && !YAML_SHA_RE.test(yamlSha)) throw new HttpError(400, 'yaml_sha256 must be a hex SHA-256');
+  const { rule, redactions } = scrubRule(asRulesError(() => validateRule(raw, 'rule')));
+  const latest = (await latestRules(env, rule.id)).get(rule.id);
+  const plan = planRule(latest, rule);
+  if (plan.change !== 'unchanged') await appendVersions(env, [{ rule, version: plan.version, yaml_sha256: yamlSha }]);
+  return json({ ok: true, rule_id: rule.id, ...plan, redactions }, plan.change === 'unchanged' ? 200 : 201);
+}
+
+async function applyRules(request, env) {
+  const body = await readJson(request);
+  const doc = asRulesError(() => validateDocument({ schema: body.schema, rules: body.rules }));
+  const yamlSha = body.yaml_sha256 ?? null;
+  if (yamlSha !== null && !YAML_SHA_RE.test(yamlSha)) throw new HttpError(400, 'yaml_sha256 must be a hex SHA-256');
+  const prune = body.prune === true;
+  const dryRun = body.dry_run === true;
+  const latest = await latestRules(env);
+  const changes = [];
+  const writes = [];
+  let redactions = 0;
+  for (const validated of doc.rules) {
+    const s = scrubRule(validated);
+    redactions += s.redactions;
+    const plan = planRule(latest.get(s.rule.id), s.rule);
+    changes.push({ rule_id: s.rule.id, ...plan });
+    if (plan.change !== 'unchanged') writes.push({ rule: s.rule, version: plan.version, yaml_sha256: yamlSha });
+  }
+  if (prune) {
+    const named = new Set(doc.rules.map((r) => r.id));
+    for (const [id, cur] of latest) {
+      if (named.has(id) || cur.status !== 'active') continue;
+      const rule = { ...cur, status: 'disabled' };
+      const plan = { change: 'prune', from_version: cur.version, version: cur.version + 1 };
+      changes.push({ rule_id: id, ...plan });
+      writes.push({ rule, version: plan.version, yaml_sha256: yamlSha });
+    }
+  }
+  if (!dryRun) await appendVersions(env, writes);
+  const summary = { create: 0, update: 0, enable: 0, disable: 0, prune: 0, unchanged: 0 };
+  for (const c of changes) summary[c.change] += 1;
+  return json({ ok: true, dry_run: dryRun, prune, yaml_sha256: yamlSha, appended: dryRun ? 0 : writes.length, summary, changes, redactions }, !dryRun && writes.length ? 201 : 200);
+}
+
+async function disableRule(id, env) {
+  if (!RULE_ID_RE.test(id)) return json({ error: 'invalid rule_id' }, 400);
+  const cur = (await latestRules(env, id)).get(id);
+  if (!cur) return json({ error: 'rule not found' }, 404);
+  if (cur.status === 'disabled') return json({ ok: true, rule_id: id, change: 'unchanged', from_version: cur.version, version: cur.version }, 200);
+  const version = cur.version + 1;
+  await appendVersions(env, [{ rule: { ...cur, status: 'disabled' }, version, yaml_sha256: null }]);
+  return json({ ok: true, rule_id: id, change: 'disable', from_version: cur.version, version }, 201);
+}
+
+/** Event -> Rule: queue one dispatch per matching active rule (idempotent per event and rule version). */
+async function dispatchRules(env, event) {
+  const { results } = await env.DB.prepare(`${LATEST_SQL} WHERE rv.status = 'active' AND rv.source IN (?, '*') ORDER BY rv.rule_id`)
+    .bind(event.source).all();
+  const matched = results.map(rowToRule).filter((rule) => matchRule(rule, event));
+  if (!matched.length) return [];
+  const at = now();
+  const out = [];
+  const stmts = [];
+  for (const rule of matched) {
+    const dispatchId = `dsp_${(await sha256Hex(`${event.seq}:${rule.id}:${rule.version}`)).slice(0, 32)}`;
+    out.push({ dispatch_id: dispatchId, rule_id: rule.id, rule_version: rule.version, action: rule.action.kind });
+    stmts.push(env.DB.prepare(
+      `INSERT OR IGNORE INTO rule_dispatches (dispatch_id, event_seq, rule_id, rule_version, run_id, status, created_at)
+       VALUES (?, ?, ?, ?, NULL, 'queued', ?)`,
+    ).bind(dispatchId, event.seq, rule.id, rule.version, at));
+  }
+  await env.DB.batch(stmts);
+  return out;
+}
+
+async function listDispatches(url, env) {
+  const limit = Math.min(Math.max(optInt(url.searchParams.get('limit')) || 50, 1), 500);
+  const since = optInt(url.searchParams.get('since')) || 0;
+  const where = ['d.event_seq > ?'];
+  const args = [since];
+  const status = url.searchParams.get('status');
+  const ruleId = url.searchParams.get('rule_id');
+  if (status) {
+    if (!/^[a-z_]{1,32}$/.test(status)) throw new HttpError(400, 'invalid status');
+    where.push('d.status = ?');
+    args.push(status);
+  }
+  if (ruleId) {
+    if (!RULE_ID_RE.test(ruleId)) throw new HttpError(400, 'invalid rule_id');
+    where.push('d.rule_id = ?');
+    args.push(ruleId);
+  }
+  const { results } = await env.DB.prepare(
+    `SELECT d.dispatch_id, d.event_seq, e.event_id, e.source, e.event_type, e.repo, d.rule_id, d.rule_version,
+            rv.action_json, d.run_id, d.status, d.created_at
+       FROM rule_dispatches d
+       LEFT JOIN events e ON e.seq = d.event_seq
+       LEFT JOIN rule_versions rv ON rv.rule_id = d.rule_id AND rv.version = d.rule_version
+      WHERE ${where.join(' AND ')}
+      ORDER BY d.event_seq ASC, d.rule_id ASC LIMIT ?`,
+  ).bind(...args, limit).all();
+  const dispatches = results.map(parseRow);
+  return json({ dispatches, next_cursor: dispatches.length ? dispatches[dispatches.length - 1].event_seq : since });
 }
 
 // ---------------------------------------------------------------- router
@@ -438,14 +669,23 @@ async function route(request, env) {
     if (key === 'POST /v1/sql') return postSql(request, env);
     if (key === 'GET /v1/events') return listEvents(url, env);
     if (key === 'POST /v1/events') return postEvent(request, env);
+    if (key === 'GET /v1/rules') return listRules(url, env);
+    if (key === 'POST /v1/rules') return postRule(request, env);
+    if (key === 'POST /v1/rules/apply') return applyRules(request, env);
+    if (key === 'GET /v1/dispatches') return listDispatches(url, env);
     let m;
     if (method === 'GET' && (m = /^\/v1\/runs\/([A-Za-z0-9_.:-]{1,128})$/.exec(pathname))) return getRun(m[1], env);
     if (method === 'GET' && (m = /^\/v1\/blobs\/([^/]+)$/.exec(pathname))) return getBlob(m[1], env);
-    if (method === 'POST' && (m = /^\/v1\/events\/([^/]+)\/ack$/.exec(pathname))) return ackEvent(decodeURIComponent(m[1]), env);
+    if (method === 'POST' && (m = /^\/v1\/events\/([^/]+)\/ack$/.exec(pathname))) return ackEvent(decodeSegment(m[1]), env);
+    if (method === 'POST' && (m = /^\/v1\/rules\/([^/]+)\/disable$/.exec(pathname))) return disableRule(decodeSegment(m[1]), env);
     return json({ error: 'not found' }, 404);
   }
 
   if (method !== 'GET' && method !== 'HEAD') return json({ error: 'method not allowed' }, 405, { allow: 'GET, HEAD' });
+  // Browsers probe /favicon.ico regardless of <link rel="icon">; point them at the SVG mark.
+  if (pathname === '/favicon.ico') {
+    return withSiteHeaders(new Response(null, { status: 301, headers: { location: '/logo-mark.svg', 'cache-control': 'public, max-age=86400' } }));
+  }
   return withSiteHeaders(await env.ASSETS.fetch(request));
 }
 

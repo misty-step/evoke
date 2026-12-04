@@ -10,7 +10,8 @@
   "files": [
     "bin/",
     "src/",
-    "scripts/install-serenity-sync.sh"
+    "examples/",
+    "scripts/install-desktop-sync.sh"
   ],
   "engines": {
     "node": ">=22"

@@ -42,7 +42,8 @@ test('GET /healthz is public and reports D1', async () => {
 
 test('API routes require the bearer token (constant-time compare)', async () => {
   const env = makeEnv();
-  for (const [method, path] of [['POST', '/v1/runs'], ['GET', '/v1/runs'], ['POST', '/v1/sql'], ['GET', '/v1/events'], ['POST', '/v1/blobs'], ['POST', '/v1/transcripts'], ['POST', '/v1/events/1/ack']]) {
+  for (const [method, path] of [['POST', '/v1/runs'], ['GET', '/v1/runs'], ['POST', '/v1/sql'], ['GET', '/v1/events'], ['POST', '/v1/events'], ['POST', '/v1/blobs'], ['POST', '/v1/transcripts'], ['POST', '/v1/events/1/ack'],
+    ['GET', '/v1/rules'], ['POST', '/v1/rules'], ['POST', '/v1/rules/apply'], ['POST', '/v1/rules/x/disable'], ['GET', '/v1/dispatches']]) {
     assert.equal((await call(env, method, path, { token: null, body: method === 'POST' ? {} : undefined })).status, 401, `${method} ${path} no token`);
     assert.equal((await call(env, method, path, { token: 'wrong', body: method === 'POST' ? {} : undefined })).status, 401, `${method} ${path} wrong token`);
     assert.equal((await call(env, method, path, { token: `${TEST_SECRETS.EVOKE_API_TOKEN}x`, body: method === 'POST' ? {} : undefined })).status, 401);
@@ -57,7 +58,7 @@ test('POST /v1/runs scrubs, stores, indexes in FTS5, and is idempotent', async (
   const run = {
     run_id: 'run_t1', repo: 'acme/example', ref: 'main', base_sha: SHA, head_sha: SHA, command: `GITHUB_TOKEN=${gh} npm test`,
     seat: 'fable', skill_hashes: { tdd: 'b'.repeat(64) }, exit_code: 0, evidence_status: 'none', wall_ms: 1234,
-    output_text: `printed ${gh} then flakiness resolved`, host: 'persephone',
+    output_text: `printed ${gh} then flakiness resolved`, host: 'host-a',
   };
   const res = await call(env, 'POST', '/v1/runs', { body: run });
   assert.equal(res.status, 201);
@@ -136,7 +137,7 @@ test('POST/GET /v1/blobs is content-addressed in R2, scrubbing text', async () =
 test('POST /v1/transcripts scrubs, indexes, and acks idempotently', async () => {
   const env = makeEnv();
   const gh = fakeGh();
-  const t = { host: 'persephone', harness: 'claude', session_id: 's-1', seq_start: 0, seq_end: 120, content_text: `user: deploy with ${gh}\nassistant: refactoring the reconciler`, blob_key: 'blobs/sha256/x' };
+  const t = { host: 'host-a', harness: 'claude', session_id: 's-1', seq_start: 0, seq_end: 120, content_text: `user: deploy with ${gh}\nassistant: refactoring the reconciler`, blob_key: 'blobs/sha256/x' };
   const res = await call(env, 'POST', '/v1/transcripts', { body: t });
   assert.equal(res.status, 201);
   const data = await body(res);
@@ -191,6 +192,7 @@ test('GitHub webhook: valid X-Hub-Signature-256 accepted, bad or missing rejecte
   const d = await body(ok);
   assert.equal(d.event_type, 'pull_request.opened');
   assert.equal(d.event_id, 'github:d-1');
+  assert.equal(d.source, 'git', 'GitHub deliveries are the unified "git" source');
   for (const bad of [`sha256=${'0'.repeat(64)}`, sig.slice(0, -1), '', `sha256=${sig.toUpperCase()}x`]) {
     const r = await call(env, 'POST', '/v1/webhooks/github', { token: null, body: raw, headers: { 'x-hub-signature-256': bad, 'x-github-event': 'pull_request' } });
     assert.equal(r.status, 401, bad);
@@ -210,7 +212,8 @@ test('Sentry webhook verifies Sentry-Hook-Signature', async () => {
   const { raw, sig } = await signed(env, 'sentry', payload, {}, TEST_SECRETS.SENTRY_WEBHOOK_SECRET);
   const ok = await call(env, 'POST', '/v1/webhooks/sentry', { token: null, body: raw, headers: { 'sentry-hook-signature': sig, 'sentry-hook-resource': 'issue', 'request-id': 'req-9' } });
   assert.equal(ok.status, 200);
-  assert.equal((await body(ok)).event_type, 'issue.created');
+  const s = await body(ok);
+  assert.deepEqual([s.source, s.event_type], ['sentry', 'issue.created']);
   const bad = await call(env, 'POST', '/v1/webhooks/sentry', { token: null, body: raw, headers: { 'sentry-hook-signature': await hmacSha256Hex('wrong-secret', raw), 'sentry-hook-resource': 'issue' } });
   assert.equal(bad.status, 401);
 });
@@ -228,7 +231,7 @@ test('Scry webhook records feedback.created and it is readable via /v1/events', 
   const events = await body(await call(env, 'GET', '/v1/events?type=feedback.created'));
   assert.equal(events.events.length, 1);
   const [e] = events.events;
-  assert.deepEqual([e.source, e.event_type, e.event_id, e.repo], ['scry', 'feedback.created', 'scry:fb_42', 'acme/example']);
+  assert.deepEqual([e.source, e.event_type, e.event_id, e.repo], ['feedback', 'feedback.created', 'scry:fb_42', 'acme/example']);
   assert.equal(JSON.stringify(e.payload).includes(gh), false, 'webhook payloads are scrubbed');
   assert.equal(env.DB.query("SELECT ref_id FROM record_fts WHERE record_fts MATCH 'duel'")[0].ref_id, 'scry:fb_42');
   const notJson = 'not json';
@@ -265,11 +268,16 @@ test('/v1/events paginates by cursor and acks by event_id or seq', async () => {
   assert.equal(pending.events.length, 4);
   assert.equal((await call(env, 'POST', '/v1/events/nope/ack')).status, 404);
   assert.equal((await call(env, 'POST', '/v1/events', { body: { event_type: 'bad type!' } })).status, 400);
-  const spoof = await body(await call(env, 'POST', '/v1/events', { body: { event_type: 'push', event_id: 'x', source: 'github' } }));
-  assert.equal(spoof.event_id, 'evoke:x', 'clients cannot spoof webhook sources');
+  for (const source of ['github', 'git', 'sentry', 'scry', 'feedback', 'clock', 'schedule']) {
+    const spoof = await call(env, 'POST', '/v1/events', { body: { event_type: 'push', event_id: 'x', source } });
+    assert.equal(spoof.status, 400, `clients cannot spoof the ${source} source`);
+  }
+  assert.equal((await call(env, 'POST', '/v1/events', { body: { event_type: 'push', source: 'Bad Source' } })).status, 400);
+  const mirari = await body(await call(env, 'POST', '/v1/events', { body: { event_type: 'proposal.created', event_id: 'p1', source: 'mirari' } }));
+  assert.deepEqual([mirari.event_id, mirari.source], ['mirari:p1', 'mirari']);
 });
 
-test('scheduled() appends daily reflect and agy canary events idempotently', async () => {
+test('scheduled() appends clock events (daily reflect, agy canary) idempotently', async () => {
   const env = makeEnv();
   const waits = [];
   const ctx = { waitUntil: (p) => waits.push(p) };
@@ -280,9 +288,9 @@ test('scheduled() appends daily reflect and agy canary events idempotently', asy
   await worker.scheduled({ cron: '* * * * *', scheduledTime: t }, env, ctx);
   await Promise.all(waits);
   const rows = env.DB.query('SELECT source, event_type, event_id FROM events ORDER BY seq');
-  assert.deepEqual(rows.map((r) => r.event_type), ['schedule.daily_reflect', 'schedule.agy_canary']);
-  assert.equal(rows[0].event_id, 'schedule.daily_reflect:2026-12-04T08:30:00.000Z');
-  assert.ok(rows.every((r) => r.source === 'schedule'));
+  assert.deepEqual(rows.map((r) => r.event_type), ['clock.daily_reflect', 'clock.agy_canary']);
+  assert.equal(rows[0].event_id, 'clock.daily_reflect:2026-12-04T08:30:00.000Z');
+  assert.ok(rows.every((r) => r.source === 'clock'));
   assert.equal(env.DB.query("SELECT count(*) AS n FROM record_fts WHERE record_fts MATCH 'canary'")[0].n, 1);
 });
 
@@ -298,6 +306,8 @@ test('site paths delegate to ASSETS with strict security headers', async () => {
   assert.equal(res.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
   assert.equal(res.headers.get('x-frame-options'), 'DENY');
   assert.equal((await call(env, 'GET', '/llms.txt', { token: null })).status, 200);
+  const icon = await call(env, 'GET', '/favicon.ico', { token: null });
+  assert.deepEqual([icon.status, icon.headers.get('location')], [301, '/logo-mark.svg'], 'no 404 for the browser favicon probe');
   assert.equal((await call(env, 'POST', '/', { token: null, body: {} })).status, 405);
   assert.equal((await call(env, 'GET', '/v1/nope')).status, 404);
   assert.equal((await call(env, 'GET', '/v1/webhooks/github', { token: null })).status, 405);

@@ -1,0 +1,89 @@
+# evoke.yaml: Event -> Rule -> Run.
+#
+#   evoke rules apply -f examples/evoke.yaml --dry-run   # show what would change
+#   evoke rules apply -f examples/evoke.yaml             # append new versions only where a rule changed
+#   evoke rules list                                      # the effective (latest) version of every rule
+#   evoke rules list --all                                # the full append-only history
+#
+# Every event that reaches the edge (a signed webhook, a clock tick, or a
+# POST /v1/events from a service) is matched against the latest active version
+# of each rule. Each match queues a row in rule_dispatches for a scheduler to run.
+#
+#   source  git | mirari | sentry | feedback | clock | verdict | *
+#   event   an exact type, a "prefix.*" pattern, or "*"
+#   repo    optional: owner/repo or owner/*
+#   filter  optional: dotted payload path -> value, or a list of allowed values
+#   action  kind run (target + cmd) | council (preset or question) | duel (target + preset, or vary/a/b)
+schema: evoke.rules/v1
+rules:
+  # git: GitHub deliveries to /v1/webhooks/github (type is "<event>" or "<event>.<action>").
+  - id: api-tests-on-main
+    source: git
+    event: push
+    repo: acme/api
+    filter:
+      ref: refs/heads/main
+    action:
+      kind: run
+      target: acme/api@main
+      cmd: npm test
+
+  - id: web-pr-checks
+    source: git
+    event: pull_request.*
+    repo: acme/*
+    filter:
+      action: [opened, synchronize]
+    action:
+      kind: run
+      target: acme/web@main
+      cmd: npm run lint && npm test
+
+  # mirari: a reflection service posts proposals with POST /v1/events {"source": "mirari"}.
+  - id: proposal-council
+    source: mirari
+    event: proposal.created
+    action:
+      kind: council
+      question: Should we adopt the proposal attached to this event?
+
+  # sentry: issue alerts from /v1/webhooks/sentry.
+  - id: sentry-new-issue-repro
+    source: sentry
+    event: issue.created
+    filter:
+      data.issue.level: [error, fatal]
+    action:
+      kind: run
+      target: acme/api@main
+      cmd: npm run test:smoke
+
+  # feedback: user feedback delivered to /v1/webhooks/scry.
+  - id: feedback-triage
+    source: feedback
+    event: feedback.created
+    repo: acme/web
+    action:
+      kind: council
+      preset: triage
+
+  # clock: the Worker's own cron triggers.
+  - id: nightly-dependency-audit
+    source: clock
+    event: clock.daily_reflect
+    action:
+      kind: run
+      target: acme/api@main
+      cmd: npm audit --audit-level=high
+
+  # verdict: a judging service posts outcomes with POST /v1/events {"source": "verdict"}.
+  - id: verdict-regression-duel
+    source: verdict
+    event: verdict.regressed
+    repo: acme/api
+    action:
+      kind: duel
+      target: acme/api@main
+      vary: skills
+      a: cmd=npm test,skills=tdd
+      b: cmd=npm test,skills=tdd-v2

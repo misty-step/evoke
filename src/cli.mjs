@@ -8,6 +8,9 @@ import { executeRun, parsePutArgs, parseRunArgs, putFile } from './run.mjs';
 import { parseCouncilArgs, runCouncil, UsageError } from './council.mjs';
 import { parseDuelArgs, runDuel } from './duel.mjs';
 import { parseSyncArgs, runSync } from './sync.mjs';
+import { readFileSync } from 'node:fs';
+import { sha256Hex } from './hash.mjs';
+import { RULE_SOURCES, RulesError, parseRulesDocument, ruleFromFlags } from './rules.mjs';
 
 export const VERSION = '0.1.0';
 
@@ -20,7 +23,13 @@ Usage:
   evoke events [--since <cursor>] [--type <type>] [--limit <n>] [--ack <id>] [--json]
   evoke council --question "..." [--chair fable|astra] [--dry-run] [--json]
   evoke duel --repo <owner/repo@ref> --vary <factor> --a <spec> --b <spec> [--judge human|frontier] [--dry-run] [--json]
-  evoke sync <persephone|serenity> [--once] [--dir <path>] [--harness <name>]
+  evoke rules list [--all] [--source <src>] [--json]
+  evoke rules add --id <id> --source <src> --event <type> [--repo <owner/repo>] --action-kind <run|council|duel>
+                  [--target <repo@ref>] [--cmd <cmd>] [--preset <p>] [--filter <path=value>]... [--json]
+  evoke rules apply -f <evoke.yaml> [--prune] [--dry-run] [--json]
+  evoke rules disable <rule_id> [--json]
+  evoke rules validate -f <evoke.yaml> [--json]
+  evoke sync <server|desktop> [--once] [--dir <path>] [--harness <name>]
   evoke outbox [--flush] [--json]
 
 Configuration comes from the environment or ~/.config/evoke/evoke.env:
@@ -71,6 +80,125 @@ function parseEventsArgs(argv) {
   if (!Number.isInteger(opts.limit) || opts.limit < 1 || opts.limit > 500) throw new UsageError('--limit must be 1-500');
   if (opts.since !== null && !/^\d+$/.test(opts.since)) throw new UsageError('--since must be a numeric cursor');
   return opts;
+}
+
+const RULES_USAGE = 'usage: evoke rules <list|add|apply|disable|validate> (see "evoke help")';
+
+/** Parse `evoke rules <sub> ...` flags. Unknown flags fail closed. */
+export function parseRulesArgs(argv) {
+  const [sub, ...rest] = argv;
+  const opts = { sub, json: false, all: false, source: null, prune: false, dryRun: false, file: null, ruleId: null, flags: { filter: {} } };
+  const allowed = {
+    list: ['--all', '--source', '--json'],
+    add: ['--id', '--source', '--event', '--repo', '--action-kind', '--target', '--cmd', '--preset', '--filter', '--json'],
+    apply: ['-f', '--file', '--prune', '--dry-run', '--json'],
+    disable: ['--json'],
+    validate: ['-f', '--file', '--json'],
+  }[sub];
+  if (!allowed) throw new UsageError(RULES_USAGE);
+  for (let i = 0; i < rest.length; i += 1) {
+    const a = rest[i];
+    const val = () => {
+      if (i + 1 >= rest.length || rest[i + 1].startsWith('--')) throw new UsageError(`${a} needs a value`);
+      return rest[++i];
+    };
+    if (!a.startsWith('-')) {
+      if (sub === 'disable' && opts.ruleId === null) { opts.ruleId = a; continue; }
+      throw new UsageError(`unexpected argument for evoke rules ${sub}: ${a}`);
+    }
+    if (!allowed.includes(a)) throw new UsageError(`unknown flag for evoke rules ${sub}: ${a}`);
+    if (a === '--json') opts.json = true;
+    else if (a === '--all') opts.all = true;
+    else if (a === '--prune') opts.prune = true;
+    else if (a === '--dry-run') opts.dryRun = true;
+    else if (a === '-f' || a === '--file') opts.file = val();
+    else if (a === '--source' && sub === 'list') opts.source = val();
+    else if (a === '--filter') {
+      const kv = val();
+      const at = kv.indexOf('=');
+      if (at < 1) throw new UsageError('--filter takes <payload.path>=<value>');
+      const raw = kv.slice(at + 1);
+      // Same scalar rules as evoke.yaml: integers and true/false are typed, everything else is a string.
+      opts.flags.filter[kv.slice(0, at)] = /^-?(?:0|[1-9][0-9]{0,14})$/.test(raw) ? Number(raw) : raw === 'true' ? true : raw === 'false' ? false : raw;
+    } else {
+      const key = { '--id': 'id', '--source': 'source', '--event': 'event', '--repo': 'repo', '--action-kind': 'actionKind', '--target': 'target', '--cmd': 'cmd', '--preset': 'preset' }[a];
+      opts.flags[key] = val();
+    }
+  }
+  if (sub === 'list' && opts.source !== null && !RULE_SOURCES.includes(opts.source)) throw new UsageError(`--source must be one of ${RULE_SOURCES.join(', ')}`);
+  if ((sub === 'apply' || sub === 'validate') && !opts.file) throw new UsageError(`usage: evoke rules ${sub} -f <evoke.yaml>`);
+  if (sub === 'disable' && !opts.ruleId) throw new UsageError('usage: evoke rules disable <rule_id>');
+  if (sub === 'add') {
+    for (const [k, flag] of [['id', '--id'], ['source', '--source'], ['event', '--event'], ['actionKind', '--action-kind']]) {
+      if (opts.flags[k] == null) throw new UsageError(`evoke rules add needs ${flag}`);
+    }
+  }
+  return opts;
+}
+
+function readRulesFile(file) {
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (err) {
+    throw new UsageError(`cannot read ${file}: ${err.code || err.message}`);
+  }
+  return { text, doc: parseRulesDocument(text) };
+}
+
+const actionLabel = (a) => (a ? [a.kind, a.target, a.preset, a.cmd].filter(Boolean).join(' ') : '');
+
+async function runRules(cfg, opts, io) {
+  switch (opts.sub) {
+    case 'validate': {
+      const { doc } = readRulesFile(opts.file);
+      if (opts.json) emitJson(io, { ok: true, schema: doc.schema, rules: doc.rules });
+      else io.out(`${opts.file}: ${doc.rules.length} rule${doc.rules.length === 1 ? '' : 's'} valid (${doc.schema})\n`);
+      return 0;
+    }
+    case 'list': {
+      const q = new URLSearchParams();
+      if (opts.all) q.set('history', '1');
+      if (opts.source) q.set('source', opts.source);
+      const { data } = await request(cfg, 'GET', `/v1/rules${q.size ? `?${q}` : ''}`);
+      if (opts.json) emitJson(io, data);
+      else {
+        io.out(formatTable(['rule_id', 'version', 'status', 'source', 'event', 'repo', 'action', 'created_at'],
+          data.rules.map((r) => ({ ...r, rule_id: r.id, action: actionLabel(r.action) }))));
+      }
+      return 0;
+    }
+    case 'add': {
+      const rule = ruleFromFlags(opts.flags);
+      const { data } = await request(cfg, 'POST', '/v1/rules', { json: { rule } });
+      if (opts.json) emitJson(io, data);
+      else io.out(`rule ${data.rule_id} v${data.version} (${data.change})\n`);
+      return 0;
+    }
+    case 'apply': {
+      const { text, doc } = readRulesFile(opts.file);
+      const yamlSha = await sha256Hex(text);
+      const { data } = await request(cfg, 'POST', '/v1/rules/apply', {
+        json: { schema: doc.schema, rules: doc.rules, prune: opts.prune, dry_run: opts.dryRun, yaml_sha256: yamlSha },
+      });
+      if (opts.json) emitJson(io, data);
+      else {
+        const w = Math.max(0, ...data.changes.map((c) => c.rule_id.length));
+        for (const c of data.changes) io.out(`  ${c.change.padEnd(9)} ${c.rule_id.padEnd(w)}  v${c.version}${c.from_version && c.from_version !== c.version ? ` (from v${c.from_version})` : ''}\n`);
+        const sum = Object.entries(data.summary).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(', ') || 'no rules';
+        io.out(`${data.dry_run ? '(dry run) would append' : 'appended'} ${data.dry_run ? data.changes.filter((c) => c.change !== 'unchanged').length : data.appended} version(s): ${sum}\n`);
+      }
+      return 0;
+    }
+    case 'disable': {
+      const { data } = await request(cfg, 'POST', `/v1/rules/${encodeURIComponent(opts.ruleId)}/disable`, { json: {} });
+      if (opts.json) emitJson(io, data);
+      else io.out(data.change === 'unchanged' ? `rule ${data.rule_id} already disabled at v${data.version}\n` : `rule ${data.rule_id} v${data.version} disabled (history kept)\n`);
+      return 0;
+    }
+    default:
+      throw new UsageError(RULES_USAGE);
+  }
 }
 
 function emitJson(io, value) {
@@ -152,6 +280,10 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
         emitJson(io, result);
         return exitCode;
       }
+      case 'rules': {
+        const opts = parseRulesArgs(rest);
+        return await runRules(cfg, opts, io);
+      }
       case 'sync': {
         const opts = parseSyncArgs(rest);
         return await runSync(cfg, opts, io);
@@ -168,7 +300,7 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
         throw new UsageError(`unknown command "${verb}". Run "evoke help".`);
     }
   } catch (err) {
-    const code = err instanceof UsageError || /^(usage|unknown flag|unexpected argument|invalid|missing command|--)/.test(err.message) ? 2 : 1;
+    const code = err instanceof UsageError || err instanceof RulesError || /^(usage|unknown flag|unexpected argument|invalid|missing command|--)/.test(err.message) ? 2 : 1;
     if (wantsJson) emitJson(io, { ok: false, error: err.message, ...(err.details || {}) });
     else io.err(`evoke: ${err.message}\n`);
     return code;

@@ -13,7 +13,7 @@ let dir;
 let cfg;
 let root;
 let file;
-const HOST = 'persephone';
+const HOST = 'host-a';
 const fakeKey = () => `sk-ant-api03-${'Km8_'.repeat(10)}`;
 
 const line = (role, text) => `${JSON.stringify({ type: role, message: { role, content: [{ type: 'text', text }] } })}\n`;
@@ -163,23 +163,23 @@ test('extractText understands Claude, Codex, and plain lines', () => {
 });
 
 test('sync args and host presets', () => {
-  assert.deepEqual(HOST_PRESETS.serenity, ['claude', 'codex', 'agy']);
+  assert.deepEqual(HOST_PRESETS.desktop, ['claude', 'codex', 'agy']);
   assert.throws(() => parseSyncArgs(['mars']), /usage/);
-  assert.throws(() => parseSyncArgs(['serenity', '--bogus']), /unknown flag/);
-  const o = parseSyncArgs(['serenity', '--once', '--dir', root, '--harness', 'agy']);
+  assert.throws(() => parseSyncArgs(['desktop', '--bogus']), /unknown flag/);
+  const o = parseSyncArgs(['desktop', '--once', '--dir', root, '--harness', 'agy']);
   assert.deepEqual(sourcesFor(o), [{ harness: 'agy', root }]);
 });
 
-test('evoke sync persephone --once --dir ships through the CLI', async () => {
+test('evoke sync server --once --dir ships through the CLI', async () => {
   writeFileSync(file, line('user', 'from the cli'));
   const env = isolatedEnv({ EVOKE_URL: edge.url, EVOKE_API_TOKEN: TEST_SECRETS.EVOKE_API_TOKEN });
-  const r = await runCli(['sync', 'persephone', '--once', '--dir', root, '--harness', 'claude', '--json'], env);
+  const r = await runCli(['sync', 'server', '--once', '--dir', root, '--harness', 'claude', '--json'], env);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.json.chunks, 1);
   assert.equal(transcripts()[0].content_text, 'user: from the cli');
   edge.setDown(true);
   appendFileSync(file, line('user', 'later'));
-  const down = await runCli(['sync', 'persephone', '--once', '--dir', root, '--json'], env);
+  const down = await runCli(['sync', 'server', '--once', '--dir', root, '--json'], env);
   edge.setDown(false);
   assert.equal(down.code, 75, 'EX_TEMPFAIL when work is queued for retry');
 });

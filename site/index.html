@@ -27,6 +27,7 @@
       </a>
       <nav class="nav" aria-label="Sections">
         <a href="#verbs">Verbs</a>
+        <a href="#rules">Rules</a>
         <a href="#boundaries">Boundaries</a>
         <a href="#architecture">Architecture</a>
         <a href="#walkthrough">Walkthrough</a>
@@ -44,7 +45,7 @@
     <section class="hero wrap" aria-labelledby="thesis">
       <p class="eyebrow">evoke v0.1 · Misty Step</p>
       <h1 id="thesis">Run from a ref.<br>Record what it proves<span class="ms-stop">.</span></h1>
-      <p class="lede">evoke boots a disposable VM at an exact commit, scrubs every byte that leaves it, and files the run in one cloud Record you can query from anywhere.</p>
+      <p class="lede">evoke boots a disposable VM at an exact commit, scrubs every byte that leaves it, and files the run in one cloud Record you can query from anywhere. One rule primitive, Event → Rule → Run, decides what runs when something happens.</p>
 
       <div class="inspector" id="verbs">
         <div class="tabs" role="tablist" aria-label="evoke verbs" aria-orientation="vertical">
@@ -59,6 +60,10 @@
           <button type="button" role="tab" id="tab-events" aria-controls="panel-events" aria-selected="false" tabindex="-1">
             <span class="tab-name">evoke events</span>
             <span class="tab-note">Read and ack the edge bus</span>
+          </button>
+          <button type="button" role="tab" id="tab-rules" aria-controls="panel-rules" aria-selected="false" tabindex="-1">
+            <span class="tab-name">evoke rules</span>
+            <span class="tab-note">Event → Rule → Run, versioned</span>
           </button>
           <button type="button" role="tab" id="tab-shapes" aria-controls="panel-shapes" aria-selected="false" tabindex="-1">
             <span class="tab-name">evoke council · duel</span>
@@ -106,7 +111,7 @@ exit 2</code></pre>
         </div>
 
         <div class="panel" role="tabpanel" id="panel-events" aria-labelledby="tab-events" tabindex="0" hidden>
-          <p class="panel-lead">Signed GitHub, Sentry, and Scry webhooks and the cron schedules land on one cursor-paginated bus. Read from a cursor, then acknowledge what you handled.</p>
+          <p class="panel-lead">Signed GitHub, Sentry, and Scry webhooks, the clock, and service events land on one cursor-paginated bus. Read from a cursor, then acknowledge what you handled.</p>
           <div class="cmd">
             <pre id="cmd-events"><code>evoke events --since 1 --type feedback.created --json</code></pre>
             <button type="button" class="copy" data-copy="cmd-events">Copy</button>
@@ -115,7 +120,7 @@ exit 2</code></pre>
   "events": [{
     "seq": 2,
     "event_id": "scry:fb_7",
-    "source": "scry",
+    "source": "feedback",
     "event_type": "feedback.created",
     "repo": "acme/example",
     "acked_at": null,
@@ -127,6 +132,37 @@ exit 2</code></pre>
 
 $ evoke events --ack scry:fb_7
 acked scry:fb_7 (seq 2)</code></pre>
+        </div>
+
+        <div class="panel" role="tabpanel" id="panel-rules" aria-labelledby="tab-rules" tabindex="0" hidden>
+          <p class="panel-lead">Rules live in one declarative <code>evoke.yaml</code>. Applying it appends a new version only when a rule changes, and nothing is ever deleted. Every matching event queues a dispatch.</p>
+          <div class="cmd">
+            <pre id="cmd-rules"><code>evoke rules apply -f evoke.yaml</code></pre>
+            <button type="button" class="copy" data-copy="cmd-rules">Copy</button>
+          </div>
+          <pre class="out" aria-label="Output"><code>  create    api-tests-on-main         v1
+  create    web-pr-checks             v1
+  create    proposal-council          v1
+  create    sentry-new-issue-repro    v1
+  create    feedback-triage           v1
+  create    nightly-dependency-audit  v1
+  create    verdict-regression-duel   v1
+appended 7 version(s): 7 create
+
+$ evoke rules apply -f evoke.yaml
+appended 0 version(s): 7 unchanged
+
+$ evoke rules disable feedback-triage
+rule feedback-triage v2 disabled (history kept)
+
+$ evoke rules list --source git
+rule_id            version  status  source  event           repo
+api-tests-on-main  1        active  git     push            acme/api
+web-pr-checks      1        active  git     pull_request.*  acme/*
+
+$ evoke rules add --id nightly-audit --source clock --event clock.daily_reflect \
+    --action-kind run --target acme/api@main --cmd "npm audit"
+rule nightly-audit v1 (create)</code></pre>
         </div>
 
         <div class="panel" role="tabpanel" id="panel-shapes" aria-labelledby="tab-shapes" tabindex="0" hidden>
@@ -181,6 +217,74 @@ exit 2</code></pre>
       </div>
     </section>
 
+    <section class="section" id="rules" aria-labelledby="rules-title">
+      <div class="wrap">
+      <h2 id="rules-title">Event → Rule → Run<span class="ms-stop">.</span></h2>
+      <p class="section-lead">Webhooks, cron ticks, studio loops, and repo audits are one primitive. Six sources, one declarative file, one append-only history you can query with <code>evoke sql</code>.</p>
+      <ol class="flow">
+        <li>
+          <span class="flow-step">01</span>
+          <h3>Event</h3>
+          <p>A signed webhook, a clock tick, or <code>POST /v1/events</code> from a service lands on the edge bus.</p>
+        </li>
+        <li>
+          <span class="flow-step">02</span>
+          <h3>Rule</h3>
+          <p>The latest active version of each rule matches on source, event type, repo, and payload filter.</p>
+        </li>
+        <li>
+          <span class="flow-step">03</span>
+          <h3>Dispatch</h3>
+          <p>Each match appends one queued row to <code>rule_dispatches</code>. A redelivered event never dispatches twice.</p>
+        </li>
+        <li>
+          <span class="flow-step">04</span>
+          <h3>Run</h3>
+          <p>A scheduler claims the dispatch and runs it as <code>evoke run</code>, <code>council</code>, or <code>duel</code>, recorded.</p>
+        </li>
+      </ol>
+      <table class="owns sources">
+        <caption class="visually-hidden">The six event sources, how each arrives, and an example rule for each</caption>
+        <thead>
+          <tr><th scope="col">Source</th><th scope="col">Arrives as</th><th scope="col">Example rule</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Source"><code>git</code></td>
+            <td data-label="Arrives as">Signed GitHub webhook: <code>push</code>, <code>pull_request.*</code></td>
+            <td data-label="Example rule">Push to <code>main</code> on <code>acme/api</code> runs <code>npm test</code></td>
+          </tr>
+          <tr>
+            <td data-label="Source"><code>mirari</code></td>
+            <td data-label="Arrives as"><code>POST /v1/events</code> with the bearer token</td>
+            <td data-label="Example rule"><code>proposal.created</code> convenes a council</td>
+          </tr>
+          <tr>
+            <td data-label="Source"><code>sentry</code></td>
+            <td data-label="Arrives as">Signed Sentry webhook: <code>issue.created</code></td>
+            <td data-label="Example rule">A new error-level issue runs the smoke suite</td>
+          </tr>
+          <tr>
+            <td data-label="Source"><code>feedback</code></td>
+            <td data-label="Arrives as">Signed Scry webhook: <code>feedback.created</code></td>
+            <td data-label="Example rule">Feedback on <code>acme/web</code> goes to a triage council</td>
+          </tr>
+          <tr>
+            <td data-label="Source"><code>clock</code></td>
+            <td data-label="Arrives as">The Worker's own cron: <code>clock.daily_reflect</code></td>
+            <td data-label="Example rule">A nightly <code>npm audit</code> on <code>acme/api@main</code></td>
+          </tr>
+          <tr>
+            <td data-label="Source"><code>verdict</code></td>
+            <td data-label="Arrives as"><code>POST /v1/events</code> with the bearer token</td>
+            <td data-label="Example rule"><code>verdict.regressed</code> starts a one-factor duel</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="section-note">Apply with <code>evoke rules apply -f evoke.yaml</code> (<code>--dry-run</code>, <code>--prune</code>), inspect with <code>evoke rules list --all</code>, and stop a rule with <code>evoke rules disable &lt;id&gt;</code>, which appends a disabled version and keeps the history.</p>
+      </div>
+    </section>
+
     <section class="section" id="boundaries" aria-labelledby="boundaries-title">
       <div class="wrap">
       <h2 id="boundaries-title">What evoke owns<span class="ms-stop">.</span></h2>
@@ -197,7 +301,7 @@ exit 2</code></pre>
           </tr>
           <tr>
             <td data-label="Owns">The Record: runs, transcripts, artifacts, and events</td>
-            <td data-label="Never owns">Long-lived memory distilled from the Record <span class="owner">supercortex</span></td>
+            <td data-label="Never owns">Long-lived memory distilled from the Record <span class="owner">memory layer</span></td>
           </tr>
           <tr>
             <td data-label="Owns">Hashing the skill files a run actually used</td>
@@ -206,6 +310,10 @@ exit 2</code></pre>
           <tr>
             <td data-label="Owns">Council and duel shapes: who sits, on which commit, recorded</td>
             <td data-label="Never owns">Judging which output is better <span class="owner">verdict</span></td>
+          </tr>
+          <tr>
+            <td data-label="Owns">Rules: versioned <code>evoke.yaml</code>, matching, and the dispatch queue</td>
+            <td data-label="Never owns">Claiming dispatches and scheduling the work <span class="owner">overmind</span></td>
           </tr>
           <tr>
             <td data-label="Owns">Edge events: signed webhooks, cron ticks, cursors, and acks</td>
@@ -223,7 +331,7 @@ exit 2</code></pre>
         <li>
           <span class="flow-step">01</span>
           <h3>Sources</h3>
-          <p>Persephone, Boat VMs, and Serenity: run output, artifacts, and agent transcripts.</p>
+          <p>Workstations, Boat VMs, and desktops: run output, artifacts, and agent transcripts.</p>
         </li>
         <li>
           <span class="flow-step">02</span>
@@ -247,7 +355,7 @@ exit 2</code></pre>
     <section class="section" id="walkthrough" aria-labelledby="walkthrough-title">
       <div class="wrap">
       <h2 id="walkthrough-title">Walkthrough<span class="ms-stop">.</span></h2>
-      <p class="section-lead">A recorded session: the test suite, the council and duel guards, and this page in light, dark, and mobile.</p>
+      <p class="section-lead">A recorded session: the test suite, <code>evoke rules</code> from apply to dispatch, the council and duel guards, and this page in light, dark, and mobile.</p>
       <figure class="video">
         <video controls playsinline muted preload="metadata" width="1280" height="720" poster="media/walkthrough.jpg">
           <source src="media/walkthrough.mp4" type="video/mp4">
