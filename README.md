@@ -32,6 +32,7 @@ Configuration comes from the environment, or from `~/.config/evoke/evoke.env` (k
 ```sh
 # 1. Execute from a remote ref, recorded. Then attach evidence.
 evoke run acme/example@v1.0 --record --seat fable --skills tdd -- npm test
+evoke run acme/example@main --prompt task.md --stage ./fixtures -- 'ls "$EVOKE_STAGE_DIR"; cat "$EVOKE_PROMPT_FILE"'
 evoke put demo.mp4 --run run_0mx9drgiq536890fb80f14022 --kind video
 
 # 2. Query the Record read-only from any host or VM, and ship transcripts.
@@ -60,9 +61,9 @@ evoke duel --repo acme/example@v1.0 --vary skills \
 
 1. Resolves `owner/repo@ref` (default `@HEAD`) with `git ls-remote`. No local checkout. Annotated tags are peeled (`refs/tags/<name>^{}`), so `base_sha` is always a commit.
 2. Boots a sandbox with `boat --no-update new --type default --environment default --ttl <ttl> --json`, then fetches and checks out exactly `base_sha` inside it.
-3. Injects only non-secret metadata: `EVOKE_RUN_ID`, `EVOKE_REPO`, `EVOKE_REF`, `EVOKE_BASE_SHA`, `EVOKE_SEAT`, `EVOKE_SKILLS_DIR`, and `EVOKE_OUT` with `--record`.
+3. Injects only non-secret metadata: `EVOKE_RUN_ID`, `EVOKE_REPO`, `EVOKE_REF`, `EVOKE_BASE_SHA`, `EVOKE_SEAT`, `EVOKE_SKILLS_DIR`, and `EVOKE_OUT` with `--record`. `--prompt <file>` uploads the (scrubbed) file as `$EVOKE_PROMPT_FILE` and records its `prompt_sha256`. `--stage <dir>` tars a local directory (at most 32 MiB gzipped) and unpacks it at `$EVOKE_STAGE_DIR` (`$HOME/.evoke/stage`) before the command runs; its size and SHA-256 go in `meta.stage`. A missing, empty, or oversized prompt or stage fails before any VM boots.
 4. Streams output through a line scrubber. The full transcript is scrubbed, then stored as a content-addressed blob.
-5. With `--record`, collects `$EVOKE_OUT`, uploads every file to `/v1/blobs`, and checks each SHA-256 the edge returns.
+5. With `--record`, collects `$EVOKE_OUT` over the Boat API only (no SSH): one `boat exec --json` packs it into base64 chunks in the VM, each chunk is read back with `boat exec --json ... cat`, the tarball's SHA-256 is checked, and the VM temp dir is removed. It then uploads every file to `/v1/blobs`, and checks each SHA-256 the edge returns.
 6. POSTs the immutable run record to `/v1/runs` and **waits for a 200/201 ACK before deleting the VM**. If the edge is unreachable, the record goes to `~/.local/state/evoke/outbox/`. The VM is always deleted in `finally`.
 
 `exit_code` and `evidence_status` are separate fields:

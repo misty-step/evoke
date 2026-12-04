@@ -4,7 +4,7 @@
 // reported to the test edge (/__log) so tests can assert ordering.
 
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, rmSync, existsSync, appendFileSync } from 'node:fs';
+import { cpSync, mkdirSync, rmSync, appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const root = process.env.FAKE_BOAT_ROOT;
@@ -40,20 +40,33 @@ if (cmd === 'new') {
   await log(`new ${id} ${rest.join(' ').replace(/--file \S+/g, '--file …')}`);
   console.log(JSON.stringify({ sandbox: { id, state: 'running' } }));
 } else if (cmd === 'exec') {
-  const id = rest[0];
+  // boat exec [--json] [--stream] [--timeout <s>] <id> -- <argv...>
   const dd = rest.indexOf('--');
-  await log(`exec ${id}`);
-  const r = spawnSync(rest[dd + 1], rest.slice(dd + 2), { stdio: 'inherit', env: { PATH: process.env.PATH, HOME: home(id), LANG: 'C.UTF-8' }, cwd: home(id) });
-  process.exit(r.status ?? 1);
-} else if (cmd === 'scp') {
-  const [src, dst] = rest.filter((a) => a !== '-r');
-  const [, remote] = src.split(/:(.*)/s);
-  if (!existsSync(remote)) {
-    console.error(`scp: ${remote}: No such file or directory`);
-    process.exit(1);
+  const opts = rest.slice(0, dd);
+  const argv = rest.slice(dd + 1);
+  const json = opts.includes('--json');
+  const id = opts.filter((a, i) => !a.startsWith('--') && opts[i - 1] !== '--timeout')[0];
+  const env = { PATH: process.env.PATH, HOME: home(id), LANG: 'C.UTF-8' };
+  if (!json) {
+    await log(`exec ${id}`);
+    const r = spawnSync(argv[0], argv.slice(1), { stdio: 'inherit', env, cwd: home(id) });
+    process.exit(r.status ?? 1);
   }
-  cpSync(remote, dst, { recursive: true });
-  await log(`scp ${src}`);
+  await log(`exec ${id} --json ${argv[0]}`);
+  const r = spawnSync(argv[0], argv.slice(1), { env, cwd: home(id), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  let stdout = r.stdout || '';
+  // Simulate Boat's output cap on chunk reads.
+  const cap = Number(process.env.FAKE_BOAT_TRUNCATE_AT || 0);
+  const stdoutTruncated = cap > 0 && argv[0] === 'cat' && stdout.length > cap;
+  if (stdoutTruncated) stdout = stdout.slice(0, cap);
+  const exitCode = r.status ?? 1;
+  console.log(JSON.stringify({ exitCode, success: exitCode === 0, stdout, stdoutTruncated, stderr: r.stderr || '', stderrTruncated: false, timedOut: false }));
+  process.exit(exitCode);
+} else if (cmd === 'scp') {
+  // Headless control planes have no SSH; evoke must never depend on scp.
+  await log(`scp ${rest.join(' ')}`);
+  console.error('ssh: connect to host: Connection refused');
+  process.exit(1);
 } else if (cmd === 'delete') {
   const id = rest[0];
   rmSync(join(root, id), { recursive: true, force: true });
