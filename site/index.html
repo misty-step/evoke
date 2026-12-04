@@ -1,0 +1,381 @@
+<!doctype html>
+<html lang="en" data-brand="misty-step">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>evoke · run from a ref, record what it proves</title>
+  <meta name="description" content="evoke runs commands from an exact Git ref on a disposable VM, scrubs every byte that leaves it, and files the run in one queryable cloud Record.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#F4F5F6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#10141C" media="(prefers-color-scheme: dark)">
+  <link rel="icon" type="image/svg+xml" href="logo-mark.svg">
+  <link rel="preload" href="fonts/instrument-serif-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="alternate" type="text/markdown" href="index.md" title="evoke (Markdown)">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="masthead">
+    <div class="wrap masthead-row">
+      <a class="lockup" href="/" aria-label="evoke home">
+        <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><polygon class="mark-slash-0" points="3.5,26 9.5,6 14.3,6 8.3,26"/><polygon class="mark-slash-1" points="11.3,26 17.3,6 22.1,6 16.1,26"/><polygon class="mark-slash-2" points="19.1,26 25.1,6 29.5,6 23.5,26"/></svg>
+        <span>evoke</span>
+      </a>
+      <nav class="nav" aria-label="Sections">
+        <a href="#verbs">Verbs</a>
+        <a href="#rules">Rules</a>
+        <a href="#boundaries">Boundaries</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#walkthrough">Walkthrough</a>
+        <a href="https://github.com/misty-step/evoke" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+      <div class="theme" role="radiogroup" aria-label="Color theme">
+        <button type="button" role="radio" aria-checked="true" data-theme-choice="system">System</button>
+        <button type="button" role="radio" aria-checked="false" data-theme-choice="light">Light</button>
+        <button type="button" role="radio" aria-checked="false" data-theme-choice="dark">Dark</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="thesis">
+      <p class="eyebrow">evoke v0.1 · Misty Step</p>
+      <h1 id="thesis">Run from a ref.<br>Record what it proves<span class="ms-stop">.</span></h1>
+      <p class="lede">evoke boots a disposable VM at an exact commit, scrubs every byte that leaves it, and files the run in one cloud Record you can query from anywhere. One rule primitive, Event → Rule → Run, decides what runs when something happens.</p>
+
+      <div class="inspector" id="verbs">
+        <div class="tabs" role="tablist" aria-label="evoke verbs" aria-orientation="vertical">
+          <button type="button" role="tab" id="tab-run" aria-controls="panel-run" aria-selected="true">
+            <span class="tab-name">evoke run</span>
+            <span class="tab-note">Execute from a ref, recorded</span>
+          </button>
+          <button type="button" role="tab" id="tab-sql" aria-controls="panel-sql" aria-selected="false" tabindex="-1">
+            <span class="tab-name">evoke sql</span>
+            <span class="tab-note">Query the Record, read-only</span>
+          </button>
+          <button type="button" role="tab" id="tab-events" aria-controls="panel-events" aria-selected="false" tabindex="-1">
+            <span class="tab-name">evoke events</span>
+            <span class="tab-note">Read and ack the edge bus</span>
+          </button>
+          <button type="button" role="tab" id="tab-rules" aria-controls="panel-rules" aria-selected="false" tabindex="-1">
+            <span class="tab-name">evoke rules</span>
+            <span class="tab-note">Event → Rule → Run, versioned</span>
+          </button>
+          <button type="button" role="tab" id="tab-shapes" aria-controls="panel-shapes" aria-selected="false" tabindex="-1">
+            <span class="tab-name">evoke council · duel</span>
+            <span class="tab-note">Fixed shapes, recorded</span>
+          </button>
+        </div>
+
+        <div class="panel" role="tabpanel" id="panel-run" aria-labelledby="tab-run" tabindex="0">
+          <p class="panel-lead">Resolves the ref with <code>git ls-remote</code>, peels annotated tags to a commit, runs on a fresh Boat VM, and waits for the Record to acknowledge before the VM is deleted.</p>
+          <div class="cmd">
+            <pre id="cmd-run"><code>evoke run acme/example@v1.0 --record --seat fable --skills tdd -- npm test</code></pre>
+            <button type="button" class="copy" data-copy="cmd-run">Copy</button>
+          </div>
+          <pre class="out" aria-label="Output"><code>{
+  "run_id": "run_0mx9drgiq536890fb80f14022",
+  "repo": "acme/example",
+  "ref": "v1.0",
+  "base_sha": "7326fa93ed019628549b3099de4d1363f0f1af7c",
+  "head_sha": "7326fa93ed019628549b3099de4d1363f0f1af7c",
+  "meta": { "ref_type": "annotated_tag", "peeled": true },
+  "skill_hashes": { "tdd": "ddd04abbfaa0c78c00488bde67c7463a29474b097cb4aaa6a091d1a631fa656b" },
+  "exit_code": 0,
+  "evidence_status": "verified",
+  "artifacts": [{ "filename": "report.json", "bytes": 14, "verified": true }],
+  "ack": true
+}</code></pre>
+        </div>
+
+        <div class="panel" role="tabpanel" id="panel-sql" aria-labelledby="tab-sql" tabindex="0" hidden>
+          <p class="panel-lead">The same read-only guard runs in the CLI and at the edge. Only <code>SELECT</code>, <code>WITH … SELECT</code>, and <code>EXPLAIN QUERY PLAN</code> pass.</p>
+          <div class="cmd">
+            <pre id="cmd-sql"><code>evoke sql "SELECT run_id, seat, exit_code, evidence_status FROM runs WHERE repo = 'acme/example' LIMIT 3" --json</code></pre>
+            <button type="button" class="copy" data-copy="cmd-sql">Copy</button>
+          </div>
+          <pre class="out" aria-label="Output"><code>{
+  "columns": ["run_id", "seat", "exit_code", "evidence_status"],
+  "rows": [["run_0mx9drgiq536890fb80f14022", "fable", 0, "verified"]],
+  "row_count": 1,
+  "truncated": false
+}
+
+$ evoke sql "DELETE FROM runs"
+evoke sql: rejected (read-only): only SELECT, WITH ... SELECT, and EXPLAIN QUERY PLAN SELECT are allowed
+exit 2</code></pre>
+        </div>
+
+        <div class="panel" role="tabpanel" id="panel-events" aria-labelledby="tab-events" tabindex="0" hidden>
+          <p class="panel-lead">Signed GitHub, Sentry, and Scry webhooks, the clock, and service events land on one cursor-paginated bus. Read from a cursor, then acknowledge what you handled.</p>
+          <div class="cmd">
+            <pre id="cmd-events"><code>evoke events --since 1 --type feedback.created --json</code></pre>
+            <button type="button" class="copy" data-copy="cmd-events">Copy</button>
+          </div>
+          <pre class="out" aria-label="Output"><code>{
+  "events": [{
+    "seq": 2,
+    "event_id": "scry:fb_7",
+    "source": "feedback",
+    "event_type": "feedback.created",
+    "repo": "acme/example",
+    "acked_at": null,
+    "payload": { "feedback": { "text": "The duel page needs a diff view." } }
+  }],
+  "next_cursor": 2,
+  "has_more": false
+}
+
+$ evoke events --ack scry:fb_7
+acked scry:fb_7 (seq 2)</code></pre>
+        </div>
+
+        <div class="panel" role="tabpanel" id="panel-rules" aria-labelledby="tab-rules" tabindex="0" hidden>
+          <p class="panel-lead">Rules live in one declarative <code>evoke.yaml</code>. Applying it appends a new version only when a rule changes, and nothing is ever deleted. Every matching event queues a dispatch.</p>
+          <div class="cmd">
+            <pre id="cmd-rules"><code>evoke rules apply -f evoke.yaml</code></pre>
+            <button type="button" class="copy" data-copy="cmd-rules">Copy</button>
+          </div>
+          <pre class="out" aria-label="Output"><code>  create    api-tests-on-main         v1
+  create    web-pr-checks             v1
+  create    proposal-council          v1
+  create    sentry-new-issue-repro    v1
+  create    feedback-triage           v1
+  create    nightly-dependency-audit  v1
+  create    verdict-regression-duel   v1
+appended 7 version(s): 7 create
+
+$ evoke rules apply -f evoke.yaml
+appended 0 version(s): 7 unchanged
+
+$ evoke rules disable feedback-triage
+rule feedback-triage v2 disabled (history kept)
+
+$ evoke rules list --source git
+rule_id            version  status  source  event           repo
+api-tests-on-main  1        active  git     push            acme/api
+web-pr-checks      1        active  git     pull_request.*  acme/*
+
+$ evoke rules add --id nightly-audit --source clock --event clock.daily_reflect \
+    --action-kind run --target acme/api@main --cmd "npm audit"
+rule nightly-audit v1 (create)</code></pre>
+        </div>
+
+        <div class="panel" role="tabpanel" id="panel-shapes" aria-labelledby="tab-shapes" tabindex="0" hidden>
+          <p class="panel-lead">A council always seats the same three Frontier models at high effort. A duel runs only when its two arms differ in exactly one factor.</p>
+          <div class="cmd">
+            <pre id="cmd-council"><code>evoke council --question "Ship v0.1 today?" --dry-run --json</code></pre>
+            <button type="button" class="copy" data-copy="cmd-council">Copy</button>
+          </div>
+          <div class="cmd">
+            <pre id="cmd-duel"><code>evoke duel --repo acme/example@v1.0 --vary skills --a 'cmd=npm test,skills=tdd' --b 'cmd=npm test,skills=tdd-v2' --dry-run</code></pre>
+            <button type="button" class="copy" data-copy="cmd-duel">Copy</button>
+          </div>
+          <pre class="out" aria-label="Output"><code>"seats": [
+  { "seat": "fable",  "model": "claude-fable-5-2",     "effort": "high", "blind": true },
+  { "seat": "astra",  "model": "gpt-6.2-astra",        "effort": "high", "blind": true },
+  { "seat": "carbon", "model": "gemini-4-carbon-high", "effort": "high", "blind": true }
+]
+
+$ evoke council --question "x" --model claude-haiku-5-5
+evoke: --model is not accepted: the council roster is hardcoded to Frontier seats at effort "high"
+exit 2
+
+$ evoke duel … --a 'cmd=npm test,skills=tdd' --b 'cmd=npm run lint,skills=tdd-v2'
+evoke: arms differ on 2 factors (cmd, skills); a duel needs diff_count == 1
+exit 2</code></pre>
+        </div>
+      </div>
+      <p class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="section" aria-labelledby="guarantees-title">
+      <div class="wrap">
+      <h2 id="guarantees-title">Fail closed, every time<span class="ms-stop">.</span></h2>
+      <dl class="guarantees">
+        <div>
+          <dt>A ref is a commit</dt>
+          <dd><code>base_sha</code> is resolved remotely and annotated tags are peeled, so a run never starts from a tag object or a local checkout.</dd>
+        </div>
+        <div>
+          <dt>Acknowledged, then deleted</dt>
+          <dd>The VM is torn down only after the Record answers 200 or 201. If the edge is down, the run waits in a local outbox.</dd>
+        </div>
+        <div>
+          <dt>Exit code is not evidence</dt>
+          <dd><code>evidence_status</code> is recorded apart from <code>exit_code</code>, and the edge downgrades any “verified” claim it cannot match by SHA-256.</dd>
+        </div>
+        <div>
+          <dt>One scrubber</dt>
+          <dd>The CLI, the shippers, and the Worker import the same <code>src/scrub.mjs</code>, so a token is redacted the same way everywhere.</dd>
+        </div>
+      </dl>
+      </div>
+    </section>
+
+    <section class="section" id="rules" aria-labelledby="rules-title">
+      <div class="wrap">
+      <h2 id="rules-title">Event → Rule → Run<span class="ms-stop">.</span></h2>
+      <p class="section-lead">Webhooks, cron ticks, studio loops, and repo audits are one primitive. Six sources, one declarative file, one append-only history you can query with <code>evoke sql</code>.</p>
+      <ol class="flow">
+        <li>
+          <span class="flow-step">01</span>
+          <h3>Event</h3>
+          <p>A signed webhook, a clock tick, or <code>POST /v1/events</code> from a service lands on the edge bus.</p>
+        </li>
+        <li>
+          <span class="flow-step">02</span>
+          <h3>Rule</h3>
+          <p>The latest active version of each rule matches on source, event type, repo, and payload filter.</p>
+        </li>
+        <li>
+          <span class="flow-step">03</span>
+          <h3>Dispatch</h3>
+          <p>Each match appends one queued row to <code>rule_dispatches</code>. A redelivered event never dispatches twice.</p>
+        </li>
+        <li>
+          <span class="flow-step">04</span>
+          <h3>Run</h3>
+          <p>A scheduler claims the dispatch and runs it as <code>evoke run</code>, <code>council</code>, or <code>duel</code>, recorded.</p>
+        </li>
+      </ol>
+      <table class="owns sources">
+        <caption class="visually-hidden">The six event sources, how each arrives, and an example rule for each</caption>
+        <thead>
+          <tr><th scope="col">Source</th><th scope="col">Arrives as</th><th scope="col">Example rule</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Source"><code>git</code></td>
+            <td data-label="Arrives as">Signed GitHub webhook: <code>push</code>, <code>pull_request.*</code></td>
+            <td data-label="Example rule">Push to <code>main</code> on <code>acme/api</code> runs <code>npm test</code></td>
+          </tr>
+          <tr>
+            <td data-label="Source"><code>mirari</code></td>
+            <td data-label="Arrives as"><code>POST /v1/events</code> with the bearer token</td>
+            <td data-label="Example rule"><code>proposal.created</code> convenes a council</td>
+          </tr>
+          <tr>
+            <td data-label="Source"><code>sentry</code></td>
+            <td data-label="Arrives as">Signed Sentry webhook: <code>issue.created</code></td>
+            <td data-label="Example rule">A new error-level issue runs the smoke suite</td>
+          </tr>
+          <tr>
+            <td data-label="Source"><code>feedback</code></td>
+            <td data-label="Arrives as">Signed Scry webhook: <code>feedback.created</code></td>
+            <td data-label="Example rule">Feedback on <code>acme/web</code> goes to a triage council</td>
+          </tr>
+          <tr>
+            <td data-label="Source"><code>clock</code></td>
+            <td data-label="Arrives as">The Worker's own cron: <code>clock.daily_reflect</code></td>
+            <td data-label="Example rule">A nightly <code>npm audit</code> on <code>acme/api@main</code></td>
+          </tr>
+          <tr>
+            <td data-label="Source"><code>verdict</code></td>
+            <td data-label="Arrives as"><code>POST /v1/events</code> with the bearer token</td>
+            <td data-label="Example rule"><code>verdict.regressed</code> starts a one-factor duel</td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="section-note">Apply with <code>evoke rules apply -f evoke.yaml</code> (<code>--dry-run</code>, <code>--prune</code>), inspect with <code>evoke rules list --all</code>, and stop a rule with <code>evoke rules disable &lt;id&gt;</code>, which appends a disabled version and keeps the history.</p>
+      </div>
+    </section>
+
+    <section class="section" id="boundaries" aria-labelledby="boundaries-title">
+      <div class="wrap">
+      <h2 id="boundaries-title">What evoke owns<span class="ms-stop">.</span></h2>
+      <p class="section-lead">evoke keeps a narrow job. Everything else belongs to a sibling tool.</p>
+      <table class="owns">
+        <caption class="visually-hidden">Responsibilities evoke owns, and the neighbouring responsibilities it leaves to other Misty Step tools</caption>
+        <thead>
+          <tr><th scope="col">evoke owns</th><th scope="col">evoke never owns</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Owns">Running a command from an exact remote ref on a disposable VM</td>
+            <td data-label="Never owns">Deciding which agent works on what, and when <span class="owner">overmind</span></td>
+          </tr>
+          <tr>
+            <td data-label="Owns">The Record: runs, transcripts, artifacts, and events</td>
+            <td data-label="Never owns">Long-lived memory distilled from the Record <span class="owner">memory layer</span></td>
+          </tr>
+          <tr>
+            <td data-label="Owns">Hashing the skill files a run actually used</td>
+            <td data-label="Never owns">Writing, versioning, and publishing skills <span class="owner">spellbook</span></td>
+          </tr>
+          <tr>
+            <td data-label="Owns">Council and duel shapes: who sits, on which commit, recorded</td>
+            <td data-label="Never owns">Judging which output is better <span class="owner">verdict</span></td>
+          </tr>
+          <tr>
+            <td data-label="Owns">Rules: versioned <code>evoke.yaml</code>, matching, and the dispatch queue</td>
+            <td data-label="Never owns">Claiming dispatches and scheduling the work <span class="owner">overmind</span></td>
+          </tr>
+          <tr>
+            <td data-label="Owns">Edge events: signed webhooks, cron ticks, cursors, and acks</td>
+            <td data-label="Never owns">Reflecting on the Record and proposing change <span class="owner">mirari</span></td>
+          </tr>
+        </tbody>
+      </table>
+      </div>
+    </section>
+
+    <section class="section" id="architecture" aria-labelledby="architecture-title">
+      <div class="wrap">
+      <h2 id="architecture-title">One path into the Record<span class="ms-stop">.</span></h2>
+      <ol class="flow">
+        <li>
+          <span class="flow-step">01</span>
+          <h3>Sources</h3>
+          <p>Workstations, Boat VMs, and desktops: run output, artifacts, and agent transcripts.</p>
+        </li>
+        <li>
+          <span class="flow-step">02</span>
+          <h3>Canonical scrubber</h3>
+          <p><code>src/scrub.mjs</code> redacts tokens, keys, PEM blocks, and credentials before anything is sent.</p>
+        </li>
+        <li>
+          <span class="flow-step">03</span>
+          <h3>Cloud Record</h3>
+          <p>D1 with an FTS5 index and content-addressed R2 blobs, behind one Cloudflare Worker.</p>
+        </li>
+        <li>
+          <span class="flow-step">04</span>
+          <h3>Query anywhere</h3>
+          <p><code>evoke sql</code> and <code>evoke events</code> work the same from any host or ephemeral VM.</p>
+        </li>
+      </ol>
+      </div>
+    </section>
+
+    <section class="section" id="walkthrough" aria-labelledby="walkthrough-title">
+      <div class="wrap">
+      <h2 id="walkthrough-title">Walkthrough<span class="ms-stop">.</span></h2>
+      <p class="section-lead">A recorded session: the test suite, <code>evoke rules</code> from apply to dispatch, the council and duel guards, and this page in light, dark, and mobile.</p>
+      <figure class="video">
+        <video controls playsinline muted preload="metadata" width="1280" height="720" poster="media/walkthrough.jpg">
+          <source src="media/walkthrough.mp4" type="video/mp4">
+          Your browser cannot play this video. <a href="media/walkthrough.mp4">Download the walkthrough (MP4)</a>.
+        </video>
+      </figure>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-row">
+      <p>evoke v0.1 · MIT · <a href="https://mistystep.io/" target="_blank" rel="noopener noreferrer">Misty Step</a></p>
+      <p class="footer-links">
+        <a href="llms.txt">llms.txt</a>
+        <a href="index.md">index.md</a>
+        <a href="/healthz">healthz</a>
+        <a href="https://github.com/misty-step/evoke" target="_blank" rel="noopener noreferrer">Source</a>
+      </p>
+    </div>
+  </footer>
+</body>
+</html>

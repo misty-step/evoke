@@ -1,0 +1,9 @@
+node_modules/
+.wrangler/
+worker/.wrangler/
+worker/.dev.vars
+.dev.vars
+*.env
+.env*
+.DS_Store
+/tmp/

@@ -1,0 +1,65 @@
+# evoke
+
+> evoke runs a command from an exact Git ref on a disposable Boat VM, scrubs every byte that leaves it with one canonical secret scrubber, and files the run in a cloud Record (Cloudflare D1 + FTS5 + R2) that any host can query read-only. One primitive, Event → Rule → Run, turns signed webhooks, clock ticks, and service events into queued runs, using declarative rules (`evoke.yaml`) stored as append-only versions.
+
+Source: https://github.com/misty-step/evoke
+Site: https://evoke.mistystep.io/
+Markdown version of the site: https://evoke.mistystep.io/index.md
+Health: https://evoke.mistystep.io/healthz
+
+## Verbs
+
+- `evoke run <owner/repo@ref> [--seat <name>] [--skills <a,b>] [--record] [--ttl <sec>] [--dry-run] [--json] -- <cmd...>`: resolve the ref remotely (annotated tags peeled to a commit), run on a fresh VM, collect `$EVOKE_OUT` artifacts, POST the run record and wait for 200/201 before deleting the VM. Unacknowledged runs wait in `~/.local/state/evoke/outbox/`.
+- `evoke put <file> [--run <id>] [--kind video|screenshot|log|blob]`: content-addressed (SHA-256) upload to R2.
+- `evoke sql "<SELECT ...>" [--json | --table]`: read-only SQL over the Record. Only SELECT, WITH ... SELECT, and EXPLAIN QUERY PLAN SELECT are accepted, by the client and again by the server.
+- `evoke events [--since <cursor>] [--type <type>] [--limit <n>] [--ack <id>] [--json]`: cursor-paginated edge events (sources git, sentry, feedback, clock, plus service events such as mirari and verdict) and acknowledgements.
+- `evoke rules apply -f <evoke.yaml> [--prune] [--dry-run] [--json]`: validate the declarative rules file (`schema: evoke.rules/v1`, YAML subset or JSON; unknown keys and missing fields exit 2) and append a new version only for rules whose definition changed. `--prune` appends a disabled version for active rules the file omits.
+- `evoke rules list [--all] [--source <src>] [--json]`: the effective (latest) version of each rule, or the full append-only history with `--all`.
+- `evoke rules add --id <id> --source <src> --event <type> [--repo <owner/repo>] --action-kind <run|council|duel> [--target <repo@ref>] [--cmd <cmd>] [--preset <p>] [--filter <path=value>] [--json]`: append one rule version.
+- `evoke rules disable <rule_id> [--json]`: append a disabled version. History is never deleted.
+- `evoke council --question "..." [--chair fable|astra] [--dry-run] [--json]`: three blind Frontier seats (claude-fable-5-2, gpt-6.2-astra, gemini-4-carbon-high, all effort high) plus a Frontier chair. No flag can change a model or effort; `--model` exits 2.
+- `evoke duel --repo <owner/repo@ref> --vary <factor> --a <spec> --b <spec> [--judge human|frontier] [--dry-run] [--json]`: two blind arms at one base_sha; exits 2 unless the arms differ in exactly one factor (diff_count == 1).
+- `evoke sync <server|desktop> [--once] [--dir <path>]`: ship scrubbed `.jsonl` agent transcripts; byte-offset cursors advance only after the edge acknowledges.
+
+## Event → Rule → Run
+
+Sources: `git` (signed GitHub webhook), `mirari` (POST /v1/events), `sentry` (signed Sentry webhook), `feedback` (signed Scry webhook), `clock` (cron: clock.daily_reflect, clock.agy_canary), `verdict` (POST /v1/events), or `*` in a rule. git, sentry, feedback, and clock are reserved for verified ingress. A rule matches on source, event type (exact, `prefix.*`, or `*`), repo (`owner/repo` or `owner/*`), and a payload filter (dotted path -> value or list of values). Its action is `run` (target + cmd), `council` (preset or question), or `duel` (target + preset, or vary/a/b). When an event is first recorded, each matching rule whose latest version is active gets one `rule_dispatches` row with status `queued`.
+
+Example `evoke.yaml`:
+
+```yaml
+schema: evoke.rules/v1
+rules:
+  - id: api-tests-on-main
+    source: git
+    event: push
+    repo: acme/api
+    filter: { ref: refs/heads/main }
+    action: { kind: run, target: acme/api@main, cmd: npm test }
+```
+
+## Record schema (D1)
+
+- `runs`: run_id, repo, base_sha, head_sha, command, seat, skill_hashes_json, exit_code, evidence_status (verified | unverified | failed | none), wall_ms, artifact_urls_json, transcript_key, host, duel_id, created_at
+- `events`: seq, event_id, source, event_type, repo, payload_json, acked_at, created_at
+- `transcripts`: transcript_id, host, harness, session_id, seq_start, seq_end, content_text, blob_key, redactions, created_at
+- `artifacts`: sha256, run_id, kind, filename, content_type, bytes, r2_key, created_at
+- `rule_versions` (append-only; UPDATE and DELETE are rejected): version_seq, rule_id, version, status (active | disabled), source, event_type, repo, filter_json, action_json, yaml_sha256, created_at; UNIQUE(rule_id, version)
+- `rule_dispatches`: dispatch_id, event_seq, rule_id, rule_version, run_id, status (queued), created_at
+- `record_fts`: FTS5 (kind, ref_id, repo, body), porter unicode61, kept in sync by triggers (runs, events, transcripts, rule versions)
+
+## HTTP API (Bearer token)
+
+- `GET /healthz` (public)
+- `POST /v1/runs`, `GET /v1/runs`, `GET /v1/runs/:id`
+- `POST /v1/blobs`, `GET /v1/blobs/:sha256`
+- `POST /v1/transcripts`
+- `POST /v1/sql`
+- `GET /v1/events`, `POST /v1/events` (optional `source`, e.g. mirari or verdict), `POST /v1/events/:id/ack`
+- `GET /v1/rules` (`?history=1`), `POST /v1/rules`, `POST /v1/rules/apply`, `POST /v1/rules/:id/disable`
+- `GET /v1/dispatches`
+- `POST /v1/webhooks/github` (X-Hub-Signature-256), `/v1/webhooks/sentry` (Sentry-Hook-Signature), `/v1/webhooks/scry` (X-Scry-Signature), HMAC-SHA256, constant-time
+
+## Configuration
+
+Environment variables or `~/.config/evoke/evoke.env`: EVOKE_URL, EVOKE_API_TOKEN, EVOKE_GIT_BASE, EVOKE_BOAT_BIN, EVOKE_STATE_DIR, EVOKE_HOST. Examples use `acme/example`.
