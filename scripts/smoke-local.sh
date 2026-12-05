@@ -53,7 +53,7 @@ cost_body='{"provider":"example","model":"demo","generation_id":"smoke","cost_us
 check "cost event inserted" 201 "$(code "${auth[@]}" -X POST "$BASE/v1/costs" -d "$cost_body")"
 check "cost event upserted" 200 "$(code "${auth[@]}" -X POST "$BASE/v1/costs" -d "$cost_body")"
 check "cost summary uses one row" '0.42:1' "$(evoke cost summary --json | jget 'd.today_usd + ":" + d.today_count')"
-check "rules apply (v1 x9)" 9 "$(evoke rules apply -f "$ROOT/examples/evoke.yaml" --json | jget 'd.appended')"
+check "rules apply (v1 x10)" 10 "$(evoke rules apply -f "$ROOT/examples/evoke.yaml" --json | jget 'd.appended')"
 check "rules apply again is a no-op" 0 "$(evoke rules apply -f "$ROOT/examples/evoke.yaml" --json | jget 'd.appended')"
 sed 's/cmd: npm test$/cmd: npm run test:ci/' "$ROOT/examples/evoke.yaml" >"$STATE/modified.yaml"
 check "modified apply appends v2" "update:2" "$(evoke rules apply -f "$STATE/modified.yaml" --json | jget 'd.changes.filter(c => c.change !== "unchanged").map(c => c.change + ":" + c.version).join()')"
@@ -72,8 +72,21 @@ body='{"type":"feedback.created","id":"fb_rules2","repo":"acme/web","feedback":{
 sig="$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$SCRY" | awk '{print $NF}')"
 check "disabled rule skipped" "none" "$(curl -s -X POST "$BASE/v1/webhooks/scry" -H "x-scry-signature: sha256=$sig" -d "$body" | jget 'd.dispatches.map(x => x.rule_id).join() || "none"')"
 code "$BASE/__scheduled?cron=30+8+*+*+*" >/dev/null
-check "clock tick dispatches" "foundations-compliance-daily,nightly-dependency-audit" "$(evoke sql "SELECT d.rule_id FROM rule_dispatches d JOIN events e ON e.seq = d.event_seq WHERE e.source = 'clock' ORDER BY d.rule_id" --json | jget 'd.rows.map(r => r[0]).join()')"
-check "dispatches queryable" "5" "$(evoke sql "SELECT count(*) FROM rule_dispatches WHERE status = 'queued'" --json | jget 'd.rows[0][0]')"
+check "watchdog cron trigger" 200 "$(code "$BASE/__scheduled?cron=*/15+*+*+*+*")"
+check "clock tick dispatches" "foundations-compliance-daily,live-watchdog,nightly-dependency-audit" "$(evoke sql "SELECT d.rule_id FROM rule_dispatches d JOIN events e ON e.seq = d.event_seq WHERE e.source = 'clock' ORDER BY d.rule_id" --json | jget 'd.rows.map(r => r[0]).join()')"
+check "dispatches queryable" "6" "$(evoke sql "SELECT count(*) FROM rule_dispatches WHERE status = 'queued'" --json | jget 'd.rows[0][0]')"
+check "watchdog status without token" 401 "$(code "$BASE/v1/watchdog/status")"
+watchdog_body() {
+  printf '{"id":"smoke-%s","checked_at":"2020-01-01T00:00:%s.000Z","results":[{"surface_id":"verdict-app","status":"%s","initial_status":"%s"%s}]}' \
+    "$1" "$1" "$2" "$2" "${3:-}"
+}
+tick() { code "${auth[@]}" -X POST "$BASE/v1/watchdog/runs" -d "$(watchdog_body "$@")"; }
+check "watchdog confirmed module failure" 201 "$(tick 00 OPEN_RED ',"confirmation_status":"OPEN_RED","failure_summary":"HTTP 401 /app-kit.js"')"
+check "watchdog first clean tick" 201 "$(tick 01 PASS)"
+check "watchdog remains red after one clean tick" 'OPEN_RED:1' "$(curl -fsS "${auth[@]}" "$BASE/v1/watchdog/status" | jget 'd.active_incidents[0].status + ":" + d.active_incidents[0].consecutive_passes')"
+check "watchdog second clean tick" 201 "$(tick 02 PASS)"
+check "watchdog incident resolved" 'RESOLVED:2' "$(evoke sql "SELECT status, consecutive_passes FROM watchdog_incidents" --json | jget 'd.rows[0].join(":")')"
+check "watchdog runs queryable" 3 "$(evoke sql "SELECT count(*) FROM watchdog_runs" --json | jget 'd.rows[0][0]')"
 check "rules in FTS5" 200 "$(code "${auth[@]}" -X POST "$BASE/v1/sql" -d "{\"sql\":\"SELECT ref_id FROM record_fts WHERE kind = 'rule' AND record_fts MATCH 'audit'\"}")"
 check "GET /llms.txt" 200 "$(code "$BASE/llms.txt")"
 check "GET /index.md" 200 "$(code "$BASE/index.md")"

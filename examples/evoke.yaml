@@ -97,6 +97,15 @@ rules:
       target: misty-step/evoke@master
       cmd: evoke foundations audit --record --json
 
+  # Alternative to the host timer. Route this rule to a real-Chrome runner.
+  - id: live-watchdog
+    source: clock
+    event: clock.live_watchdog
+    action:
+      kind: run
+      target: misty-step/evoke@master
+      cmd: evoke watchdog run --surfaces all --record --json
+
   # verdict: a judging service posts outcomes with POST /v1/events {"source": "verdict"}.
   - id: verdict-regression-duel
     source: verdict

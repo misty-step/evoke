@@ -6,7 +6,7 @@ Source: https://github.com/misty-step/evoke
 Site: https://evoke.mistystep.io/
 Markdown version of the site: https://evoke.mistystep.io/index.md
 Health: https://evoke.mistystep.io/healthz
-Install: `npm install -g github:misty-step/evoke` (Node 22+, zero runtime dependencies)
+Install: `npm install -g github:misty-step/evoke` (Node 22+. Live checks also require Google Chrome.)
 
 ## Pipeline
 
@@ -14,7 +14,7 @@ Exact Git ref (resolved remotely, tags peeled) → disposable Boat VM → canoni
 
 ## Verbs
 
-- `evoke run <owner/repo@ref> [--seat <name>] [--skills <a,b>] [--record] [--ttl <sec>] [--dry-run] [--json] -- <cmd...>`: resolve the ref remotely (annotated tags peeled to a commit), run on a fresh VM, collect `$EVOKE_OUT` artifacts, POST the run record and wait for 200/201 before deleting the VM. Unacknowledged runs wait in `~/.local/state/evoke/outbox/`.
+- `evoke run <owner/repo@ref> [--seat <name>] [--skills <a,b>] [--record] [--ttl <sec>] [--depth <n>] [--dry-run] [--json] -- <cmd...>`: resolve the ref remotely (annotated tags peeled to a commit), run on a fresh VM, collect `$EVOKE_OUT` artifacts, POST the run record and wait for 200/201 before deleting the VM. Unacknowledged runs wait in `~/.local/state/evoke/outbox/`. Use `--depth 0` for full Git history. The default fetch depth is 1.
 - `evoke put <file> [--run <id>] [--kind video|screenshot|log|blob]`: content-addressed (SHA-256) upload to R2.
 - `evoke sql "<SELECT ...>" [--json | --table]`: read-only SQL over the Record. Only SELECT, WITH ... SELECT, and EXPLAIN QUERY PLAN SELECT are accepted, by the client and again by the server.
 - `evoke events [--since <cursor>] [--type <type>] [--limit <n>] [--ack <id>] [--json]`: cursor-paginated edge events (sources git, sentry, feedback, clock, plus service events such as mirari and verdict) and acknowledgements.
@@ -25,10 +25,14 @@ Exact Git ref (resolved remotely, tags peeled) → disposable Boat VM → canoni
 - `evoke council --question "..." [--chair fable|astra] [--dry-run] [--json]`: three blind Frontier seats (claude-fable-5-2, gpt-6.2-astra, gemini-4-carbon-high, all effort high) plus a Frontier chair. No flag can change a model or effort; `--model` exits 2.
 - `evoke twincast --repo <owner/repo@ref> --hypothesis <text> --vary <skill|mcp|model|effort|prompt> --control <spec> --treatment <spec> [--profile <name>] [--judge human|frontier] [--dry-run] [--json] -- <cmd...>`: two blind arms at one base_sha; exits 2 unless the arms differ in exactly one factor (diff_count == 1). Varying MCP servers requires a profile.
 - `evoke sync <server|desktop> [--once] [--dir <path>]`: ship scrubbed `.jsonl` agent transcripts; byte-offset cursors advance only after the edge acknowledges.
+- `evoke cost log --provider <p> --model <m> --cost-usd <n>`: record or upsert a provider cost. `evoke cost summary [--days <n>] [--daily-cap <usd>] [--json]` summarizes spend. `evoke cost sync-juice [--daily-cap <usd>] [--json]` records TryJuice estimates.
+- `evoke foundations audit [--repos <owner/repo,...>] [--record] [--json]`: audit Misty Step repositories and optionally store the snapshot.
+- `evoke verify-live [--surface <id> | --url <url> | --all] [--expect-release <sha>] [--auth cloudflare-access] [--mobile] [--out <dir>] [--record] [--json]`: check production using real Chrome and the nine-surface registry. Checks health/release, document and asset responses, browser errors and CSP, landmark hydration, images, and horizontal overflow. Produces `verify-live-report.json` (`evoke.verify_live/v1`) and PNGs. Exit codes are 0 PASS, 2 OPEN_RED, 3 BLIND_CREDENTIAL, 4 runner error.
+- `evoke watchdog run [--surfaces all|<id>] [--record] [--alert-log <path>] [--triage-cmd <cmd>] [--cooldown-min 120] [--json]`: confirm failures with one re-probe after five seconds. Record ticks and incidents, append critical red alerts, and optionally wake credential-isolated read/PR-only triage. Two consecutive clean ticks resolve an incident.
 
 ## Event → Rule → Run
 
-Sources: `git` (signed GitHub webhook), `mirari` (POST /v1/events), `sentry` (signed Sentry webhook), `feedback` (signed Scry webhook), `clock` (cron: clock.daily_reflect, clock.agy_canary), `verdict` (POST /v1/events), or `*` in a rule. git, sentry, feedback, and clock are reserved for verified ingress. A rule matches on source, event type (exact, `prefix.*`, or `*`), repo (`owner/repo` or `owner/*`), and a payload filter (dotted path -> value or list of values). Its action is `run` (target + cmd), `council` (preset or question), or `twincast` (target + preset, or vary/a/b). When an event is first recorded, each matching rule whose latest version is active gets one `rule_dispatches` row with status `queued`.
+Sources: `git` (signed GitHub webhook), `mirari` (POST /v1/events), `sentry` (signed Sentry webhook), `feedback` (signed Scry webhook), `clock` (cron: clock.daily_reflect, clock.agy_canary, clock.live_watchdog), `verdict` (POST /v1/events), or `*` in a rule. git, sentry, feedback, and clock are reserved for verified ingress. A rule matches on source, event type (exact, `prefix.*`, or `*`), repo (`owner/repo` or `owner/*`), and a payload filter (dotted path -> value or list of values). Its action is `run` (target + cmd), `council` (preset or question), or `twincast` (target + preset, or vary/a/b). When an event is first recorded, each matching rule whose latest version is active gets one `rule_dispatches` row with status `queued`.
 
 Example `evoke.yaml`:
 
@@ -51,6 +55,10 @@ rules:
 - `artifacts`: sha256, run_id, kind, filename, content_type, bytes, r2_key, created_at
 - `rule_versions` (append-only; UPDATE and DELETE are rejected): version_seq, rule_id, version, status (active | disabled), source, event_type, repo, filter_json, action_json, yaml_sha256, created_at; UNIQUE(rule_id, version)
 - `rule_dispatches`: dispatch_id, event_seq, rule_id, rule_version, run_id, status (queued), created_at
+- `cost_events`: provider, model, run_id, generation_id, usage, cost_usd, credits_used, estimated, created_at
+- `foundations_audits`: seq, audited_at, snapshot_json
+- `watchdog_runs`: id, checked_at, overall_status, pass_count, red_count, blind_count, results_json, duration_ms
+- `watchdog_incidents`: id, surface_id, status, kind, first_seen_at, last_seen_at, resolved_at, failure_summary, triage_run_id, consecutive_passes
 - `record_fts`: FTS5 (kind, ref_id, repo, body), porter unicode61, kept in sync by triggers (runs, events, transcripts, rule versions)
 
 ## HTTP API (Bearer token)
@@ -63,8 +71,13 @@ rules:
 - `GET /v1/events`, `POST /v1/events` (optional `source`, e.g. mirari or verdict), `POST /v1/events/:id/ack`
 - `GET /v1/rules` (`?history=1`), `POST /v1/rules`, `POST /v1/rules/apply`, `POST /v1/rules/:id/disable`
 - `GET /v1/dispatches`
+- `POST /v1/costs`, `GET /v1/costs/summary`
+- `POST /v1/foundations/audits`, `GET /v1/foundations/latest`
+- `POST /v1/watchdog/runs` stores a tick and returns incident openings. `GET /v1/watchdog/status` returns the latest tick, active incidents, per-surface status, and a stale flag when the last tick is over 30 minutes old.
 - `POST /v1/webhooks/github` (X-Hub-Signature-256), `/v1/webhooks/sentry` (Sentry-Hook-Signature), `/v1/webhooks/scry` (X-Scry-Signature), HMAC-SHA256, constant-time
 
 ## Configuration
 
 Environment variables or `~/.config/evoke/evoke.env`: EVOKE_URL, EVOKE_API_TOKEN, EVOKE_GIT_BASE, EVOKE_BOAT_BIN, EVOKE_STATE_DIR, EVOKE_HOST. Examples use `acme/example`.
+
+Live checks read Cloudflare Access credentials from `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`, or the corresponding `ARTIFACTS_ACCESS_*` pair, in the process environment.

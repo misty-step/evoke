@@ -92,7 +92,7 @@ export async function hashSkills(names, skillsDir, optional = []) {
   return [...out.values()];
 }
 
-export function buildRunScript({ runId, repo, url, baseSha, ref, seat, model, effort, command, record, outDir, duelId, prompt, stage, profile }) {
+export function buildRunScript({ runId, repo, url, baseSha, ref, seat, model, effort, command, record, outDir, duelId, prompt, stage, profile, depth = 1 }) {
   const env = {
     EVOKE_RUN_ID: runId,
     EVOKE_REPO: repo,
@@ -124,7 +124,7 @@ export function buildRunScript({ runId, repo, url, baseSha, ref, seat, model, ef
     `W="$HOME/evoke-work/${runId}"`,
     'rm -rf "$W"; mkdir -p "$W" && cd "$W" || exit 97',
     'git init -q . && git remote add origin ' + shellQuote(url) + ' || exit 97',
-    `git fetch -q --depth 1 origin ${baseSha} 2>/dev/null || git fetch -q origin || { echo "evoke: fetch failed" >&2; exit 97; }`,
+    `git fetch -q ${depth ? `--depth ${depth} ` : ''}origin ${baseSha} 2>/dev/null || git fetch -q origin || { echo "evoke: fetch failed" >&2; exit 97; }`,
     `git -c advice.detachedHead=false checkout -q ${baseSha} || { echo "evoke: checkout failed" >&2; exit 97; }`,
     `[ "$(git rev-parse HEAD)" = "${baseSha}" ] || { echo "evoke: HEAD is not base_sha" >&2; exit 97; }`,
     "printf '\\n__EVOKE_BEGIN__\\n'",
@@ -313,7 +313,7 @@ export function parseRunArgs(argv) {
   const dd = argv.indexOf('--');
   const flags = dd === -1 ? argv : argv.slice(0, dd);
   const cmd = dd === -1 ? [] : argv.slice(dd + 1);
-  const opts = { record: false, dryRun: false, json: false, ttl: null, skills: [], mcps: [], envKeys: [], profile: null, profilesFile: null, seat: null, spec: null, prompt: null, promptFile: null, stage: null, runKind: 'ops', soloReason: null, cmd };
+  const opts = { record: false, dryRun: false, json: false, ttl: null, depth: 1, skills: [], mcps: [], envKeys: [], profile: null, profilesFile: null, seat: null, spec: null, prompt: null, promptFile: null, stage: null, runKind: 'ops', soloReason: null, cmd };
   for (let i = 0; i < flags.length; i += 1) {
     const a = flags[i];
     const val = ({ allowEmpty = false } = {}) => {
@@ -335,6 +335,11 @@ export function parseRunArgs(argv) {
     else if (a === '--prompt') opts.promptFile = val();
     else if (a === '--stage') opts.stage = val();
     else if (a === '--ttl') opts.ttl = Number(val());
+    else if (a === '--depth') {
+      const value = val();
+      if (!/^\d+$/.test(value) || Number(value) > 2_147_483_647) throw new UsageError('--depth must be an integer between 0 and 2147483647');
+      opts.depth = Number(value);
+    }
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--json') opts.json = true;
     else if (RUN_COST_FLAGS.has(a)) (opts.cost ??= {})[RUN_COST_FLAGS.get(a)] = parseRunCost(a, val());
@@ -438,7 +443,7 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
   const recordedCommand = redact(profile ? commandString(opts.cmd.map((arg) => redact(arg).text)) : command).text;
   const outDir = `/tmp/evoke-out/${runId}`;
   const boat = createBoat(cfg);
-  const scriptArgs = { runId, repo, url: resolved.url, baseSha: resolved.base_sha || '<unresolved>', ref: resolved.ref, seat: opts.seat, model: opts.model, effort: opts.effort, command, record: opts.record, outDir, duelId: opts.duelId, prompt: Boolean(opts.prompt), stage: Boolean(opts.stage), profile: Boolean(profile) };
+  const scriptArgs = { runId, repo, url: resolved.url, baseSha: resolved.base_sha || '<unresolved>', ref: resolved.ref, seat: opts.seat, model: opts.model, effort: opts.effort, command, record: opts.record, outDir, duelId: opts.duelId, prompt: Boolean(opts.prompt), stage: Boolean(opts.stage), profile: Boolean(profile), depth: opts.depth };
   const script = buildRunScript(scriptArgs);
   const promptText = opts.prompt ? redact(opts.prompt).text : null;
   const runCommand = 'bash "$HOME/.evoke/run.sh"';

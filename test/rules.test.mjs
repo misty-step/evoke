@@ -46,6 +46,8 @@ test('examples/evoke.yaml parses, validates, and covers all six sources', () => 
   assert.deepEqual(daily.action, push.action);
   assert.ok(matchRule(push, { source: 'git', event_type: 'push', repo: 'misty-step/evoke', payload: { ref: 'refs/heads/master', deleted: false } }));
   assert.ok(matchRule(daily, { source: 'clock', event_type: 'clock.daily_reflect', payload: {} }));
+  assert.equal(byId['live-watchdog'].action.cmd, 'evoke watchdog run --surfaces all --record --json');
+  assert.ok(matchRule(byId['live-watchdog'], { source: 'clock', event_type: 'clock.live_watchdog', payload: {} }));
   assert.ok(!matchRule(push, { source: 'git', event_type: 'push', repo: 'acme/example', payload: { ref: 'refs/heads/master', deleted: false } }));
 });
 
@@ -203,9 +205,9 @@ test('evoke rules apply examples/evoke.yaml is idempotent and --prune disables o
     const examplePath = file('example.yaml', EXAMPLE);
     const first = await runCli(['rules', 'apply', '-f', examplePath], env);
     assert.equal(first.code, 0, first.stderr);
-    assert.match(first.stdout, /appended 9 version\(s\): 9 create/);
+    assert.match(first.stdout, /appended 10 version\(s\): 10 create/);
     const second = await runCli(['rules', 'apply', '-f', examplePath, '--json'], env);
-    assert.deepEqual([second.json.appended, second.json.summary.unchanged], [0, 9]);
+    assert.deepEqual([second.json.appended, second.json.summary.unchanged], [0, 10]);
 
     const bySource = await runCli(['rules', 'list', '--source', 'git', '--json'], env);
     assert.deepEqual(bySource.json.rules.map((r) => r.id), ['api-tests-on-main', 'foundations-compliance', 'web-pr-checks']);
@@ -226,13 +228,13 @@ test('evoke rules apply examples/evoke.yaml is idempotent and --prune disables o
     const noPrune = await runCli(['rules', 'apply', '-f', subset, '--json'], env);
     assert.equal(noPrune.json.appended, 0, 'omitted rules are left alone without --prune');
     const pruneDry = await runCli(['rules', 'apply', '-f', subset, '--prune', '--dry-run', '--json'], env);
-    assert.equal(pruneDry.json.summary.prune, 8);
+    assert.equal(pruneDry.json.summary.prune, 9);
     const pruned = await runCli(['rules', 'apply', '-f', subset, '--prune', '--json'], env);
-    assert.deepEqual([pruned.json.appended, pruned.json.summary.prune, pruned.json.summary.unchanged], [8, 8, 1]);
+    assert.deepEqual([pruned.json.appended, pruned.json.summary.prune, pruned.json.summary.unchanged], [9, 9, 1]);
     const effective = (await runCli(['rules', 'list', '--json'], env)).json.rules;
     assert.deepEqual(effective.filter((r) => r.status === 'active').map((r) => r.id), ['api-tests-on-main']);
     assert.ok(effective.filter((r) => r.status === 'disabled').every((r) => r.version === 2));
-    assert.equal(edge.env.DB.query('SELECT count(*) AS n FROM rule_versions')[0].n, 17, '9 created + 8 disabled, nothing deleted');
+    assert.equal(edge.env.DB.query('SELECT count(*) AS n FROM rule_versions')[0].n, 19, '10 created + 9 disabled, nothing deleted');
     const prunedAgain = await runCli(['rules', 'apply', '-f', subset, '--prune', '--json'], env);
     assert.equal(prunedAgain.json.appended, 0);
   } finally {
@@ -431,7 +433,7 @@ test('evoke sql reads rule_versions and rule_dispatches (and still refuses write
 
     const latest = await runCli(['sql', `SELECT count(*) AS active FROM rule_versions rv
       WHERE version = (SELECT max(version) FROM rule_versions WHERE rule_id = rv.rule_id) AND status = 'active'`, '--json'], env);
-    assert.deepEqual(latest.json.rows, [[8]]);
+    assert.deepEqual(latest.json.rows, [[9]]);
 
     const fts = await runCli(['sql', "SELECT ref_id FROM record_fts WHERE kind = 'rule' AND record_fts MATCH 'audit' ORDER BY ref_id", '--json'], env);
     assert.deepEqual(fts.json.rows, [['foundations-compliance-daily@v1'], ['foundations-compliance@v1'], ['nightly-dependency-audit@v1']]);
@@ -444,7 +446,7 @@ test('evoke sql reads rule_versions and rule_dispatches (and still refuses write
       const r = await runCli(['sql', sql, '--json'], env);
       assert.equal(r.code, 2, sql);
     }
-    assert.equal(edge.env.DB.query('SELECT count(*) AS n FROM rule_versions')[0].n, 10);
+    assert.equal(edge.env.DB.query('SELECT count(*) AS n FROM rule_versions')[0].n, 11);
   } finally {
     await edge.close();
   }

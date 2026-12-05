@@ -18,6 +18,8 @@ import { readFileSync } from 'node:fs';
 import { sha256Hex } from './hash.mjs';
 import { RULE_SOURCES, RulesError, parseRulesDocument, ruleFromFlags } from './rules.mjs';
 import { getProfile, loadProfiles, ProfileError } from './profiles.mjs';
+import { parseVerifyLiveArgs, verifyLive } from './verify-live.mjs';
+import { parseWatchdogArgs, runWatchdog } from './watchdog.mjs';
 
 export const VERSION = '0.1.0';
 
@@ -28,12 +30,13 @@ Usage:
             [--mcp <a,b>] [--env <KEY>]... [--seat <name>] [--prompt <file>] [--stage <dir>]
             [--kind <build|verify|deploy|scout|canary|ops>] [--solo-reason <why>]
             [--cost-usd <n>] [--credits-used <n>] [--cost-source <s>] [--cost-detail <json>]
-            [--record] [--ttl <sec>] [--dry-run] [--json] -- <cmd...>
+            [--record] [--ttl <sec>] [--depth <n>] [--dry-run] [--json] -- <cmd...>
       --mcp <a,b>      add named MCP servers to the selected profile
       --prompt <file>  upload <file> (scrubbed) to the VM as $EVOKE_PROMPT_FILE
       --stage <dir>    tar <dir> (max 32 MiB gzipped) and unpack it in the VM at $EVOKE_STAGE_DIR
       --kind <kind>    classify the run in the Record (default ops)
       --solo-reason   required for a solo build
+      --depth <n>     Git fetch depth (default 1, use 0 for full history)
   evoke profiles list [--profiles-file <file>] [--json]
   evoke profiles show <name> [--profiles-file <file>] [--json]
   evoke put <file> [--run <id>] [--kind video|screenshot|log|blob] [--json]
@@ -50,6 +53,10 @@ Usage:
   evoke cost summary [--days <30>] [--daily-cap <10>] [--json]
   evoke cost sync-juice [--daily-cap <10>] [--json]
   evoke foundations audit [--repos <owner/repo,...>] [--record] [--json]
+  evoke verify-live [--surface <id> | --url <url> | --all] [--expect-release <sha>]
+                    [--auth cloudflare-access] [--mobile] [--out <dir>] [--record] [--json]
+  evoke watchdog run [--surfaces all|<id>] [--record] [--alert-log <path>]
+                     [--triage-cmd <cmd>] [--cooldown-min <120>] [--json]
   evoke rules list [--all] [--source <src>] [--json]
   evoke rules add --id <id> --source <src> --event <type> [--repo <owner/repo>] --action-kind <run|council|twincast>
                   [--target <repo@ref>] [--cmd <cmd>] [--preset <p>] [--filter <path=value>]... [--json]
@@ -268,6 +275,23 @@ function runProfiles(argv, env, io) {
 
 export const MAC_SYNC_SCRIPT = fileURLToPath(new URL('../scripts/install-mac-sync.sh', import.meta.url));
 
+function emitLiveReport(io, report, path, json) {
+  if (json) {
+    emitJson(io, path ? { ...report, report_path: path } : report);
+    return;
+  }
+  io.out(`${report.overall_status}${path ? ` — ${path}` : ''}\n`);
+  for (const result of report.results) {
+    io.out(`  ${result.surface_id} ${result.status}\n`);
+    for (const failure of result.failures ?? []) {
+      io.out(`    ${failure.viewport ? failure.viewport + ' ' : ''}${failure.message}\n`);
+    }
+    if (result.failure_summary) io.out(`    ${result.failure_summary}\n`);
+  }
+  for (const error of [report.record_error, report.alert_error].filter(Boolean)) io.err(`evoke: ${error}\n`);
+  for (const attempt of report.triage ?? []) io.out(`  ${attempt.id} ${attempt.status}\n`);
+}
+
 function installMacSync(args, env, io) {
   for (const a of args) {
     if (!['--dry-run', '--uninstall', '--print'].includes(a)) throw new UsageError(`unknown flag for evoke sync --install-mac: ${a}`);
@@ -359,6 +383,18 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
       }
       case 'cost':
         return await runCost(cfg, parseCostArgs(rest), env, io);
+      case 'verify-live': {
+        const opts = parseVerifyLiveArgs(rest);
+        const { report, path, exitCode } = await verifyLive(cfg, opts, env);
+        emitLiveReport(io, report, path, opts.json);
+        return exitCode;
+      }
+      case 'watchdog': {
+        const opts = parseWatchdogArgs(rest, env);
+        const { report, exitCode } = await runWatchdog(cfg, opts, env);
+        emitLiveReport(io, report, null, opts.json);
+        return exitCode;
+      }
       case 'foundations': {
         const opts = parseFoundationsArgs(rest);
         const audit = await auditFoundations(cfg, opts, env);
@@ -398,6 +434,12 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
         throw new UsageError(`unknown command "${verb}". Run "evoke help".`);
     }
   } catch (err) {
+    if (verb === 'verify-live' || verb === 'watchdog') {
+      const error = err instanceof UsageError ? err.message : 'Runner could not complete the command or save evidence';
+      if (wantsJson) emitJson(io, { ok: false, overall_status: 'RUNNER_ERROR', error });
+      else io.err(`evoke: ${error}\n`);
+      return 4;
+    }
     const code = err instanceof UsageError || err instanceof RulesError || err instanceof ProfileError || /^(usage|unknown flag|unexpected argument|invalid|missing command|--)/.test(err.message) ? 2 : 1;
     if (wantsJson) emitJson(io, { ok: false, error: err.message, ...(err.details || {}) });
     else io.err(`evoke: ${err.message}\n`);

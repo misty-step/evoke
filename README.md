@@ -8,7 +8,7 @@ Site: <https://evoke.mistystep.io/> · Machine-readable: [`site/llms.txt`](site/
 
 ## Install
 
-Requires Node 22 or newer. evoke has **zero runtime dependencies**; Wrangler is a dev dependency used only to run and deploy the Worker.
+Requires Node 22 or newer. The live checks also require Google Chrome. Wrangler is a dev dependency used to run and deploy the Worker.
 
 ```sh
 npm install -g github:misty-step/evoke
@@ -84,6 +84,8 @@ The edge checks a `verified` claim too. If any referenced artifact is missing fr
 `--dry-run` prints the full plan, including the in-VM script, and never calls Boat or the Record. If the ref cannot be resolved, the plan reports `resolve_error` and `base_sha: null`. A real run fails closed instead.
 
 Use `--kind build|verify|deploy|scout|canary|ops` to classify a run. The default is `ops`. A solo build requires a non-empty `--solo-reason`, for example `evoke run acme/example@main --kind build --solo-reason "urgent hotfix" -- ./build.sh`. The Record stores the classification as `meta.run_kind` and the reason as `meta.solo_reason`.
+
+The checkout fetches one commit of history by default. Use `evoke run misty-step/evoke@master --depth 0 -- mirari gallery check` when the job needs full history.
 
 **Twincast Coverage %** is the percentage of recorded build runs with a `duel_id`. Each twincast contributes two build runs. The query returns `NULL` for the percentage when there are zero classified builds.
 
@@ -230,6 +232,26 @@ The audit uses `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token` to read repository
 
 With `--record`, the audit writes a durable snapshot. Consumers with the Record bearer token can read `GET /v1/foundations/latest`. `examples/evoke.yaml` includes `foundations-compliance` for Misty Step pushes to `main` and `master` and `foundations-compliance-daily` for the Worker's 08:30 UTC clock event. Apply the rules and point the dispatch scheduler at a runner with `evoke` on `PATH`, GitHub credentials, and `EVOKE_API_TOKEN`.
 
+## Production verification and watchdog
+
+```bash
+evoke verify-live --surface verdict-app --expect-release "$RELEASE_SHA" --mobile --out "$EVOKE_OUT" --record
+evoke verify-live --all --json
+evoke watchdog run --surfaces all --record --json
+```
+
+`npm run deploy` preflights Chrome, deploys Evoke with the current Git SHA, then requires `verify-live` to pass on `evoke-public` at desktop and mobile widths. Use the same post-deploy step in each surface's deployment job and require its exit status before marking a release successful. The gate runs after the deployment reaches production.
+
+The verifier uses the nine surfaces in [config/surfaces.json](config/surfaces.json). With no target it sweeps all nine. A single target uses the desktop viewport by default. `--mobile` adds a 390×844 mobile viewport. Configured health checks require HTTP 200. `--expect-release` also requires the health JSON's `release` field to equal the SHA. A custom URL uses `/healthz` when an expected release is supplied. The report and PNGs are saved under `--out`, or in a per-run directory under `EVOKE_OUT` or Evoke's state directory. `--record` also files evidence in the Record.
+
+Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` on the verify runner for protected surfaces. The `ARTIFACTS_ACCESS_CLIENT_ID` and `ARTIFACTS_ACCESS_CLIENT_SECRET` pair is also accepted. Use only a service token scoped to the production surfaces. Google Chrome is discovered by channel, or through `EVOKE_CHROME_EXECUTABLE` for a custom installation. Set `EVOKE_CHROME_HEADED=1` for local walkthroughs. Exit codes are `0` for a pass, `2` for an application failure, `3` for missing or denied Access credentials, and `4` for a runner or evidence error.
+
+On Persephone, put `evoke` and Node on the systemd user service's PATH and install with `scripts/install-watchdog-timer.sh`. Set `EVOKE_API_TOKEN` and the Access pair in the service environment or `~/.config/evoke/watchdog.env`. Keep that file private. The user manager needs to stay running across logouts for the quarter-hour timer. The `live-watchdog` rule offers a dispatch-based scheduler for a real-Chrome runner. Operate one scheduler for a given set of surfaces so recovery counts distinct ticks.
+
+A watchdog tick rechecks failures once after five seconds. Matching red and blind results open incidents. An incident resolves after two consecutive clean ticks for its surface. With `--record`, a new red appends a critical JSONL alert to `~/.local/share/supercortex/coo-alerts.jsonl` or `--alert-log <path>`. The status endpoint returns per-surface timestamps, active incidents, and a stale flag when the last tick is over 30 minutes old.
+
+Configure `--triage-cmd` or `EVOKE_WATCHDOG_TRIAGE_CMD` with a trusted D-187 read/PR-only hook. It runs only for a newly opened red after a per-surface cooldown (120 minutes by default). On Linux it runs for up to two minutes under Bubblewrap with a temporary home, isolated process namespace, and no inherited credentials or host checkout. The hook receives `EVOKE_SURFACE_ID`, `EVOKE_INCIDENT_ID`, and `EVOKE_TRIAGE_RUN_ID`. A PR-writing hook must use a separately authorized PR-only integration.
+
 ## `evoke sync`
 
 `evoke sync server` ships `~/.claude/projects` and `~/.codex/sessions`. `evoke sync desktop` also ships `~/.gemini/antigravity` (agy). `--dir <path> --harness <name>` points at any folder of `.jsonl` files. Each pass works like this:
@@ -305,6 +327,8 @@ evoke sql "SELECT ref_id FROM record_fts WHERE record_fts MATCH 'sqlite' AND kin
 | `GET /v1/costs/summary` (`days`, `daily_cap_usd`) | Bearer | UTC spend totals, breakdowns, recent rows and cap status |
 | `POST /v1/foundations/audits` | Bearer | Store a structured Foundations audit |
 | `GET /v1/foundations/latest` | Bearer | Latest audit snapshot, ordered by audit time |
+| `POST /v1/watchdog/runs` | Bearer | Store a confirmed watchdog tick and return newly opened incidents |
+| `GET /v1/watchdog/status` | Bearer | Latest tick, active incidents, per-surface status and 30-minute staleness |
 | `GET /v1/dispatches` (`status`, `rule_id`, `since`, `limit`) | Bearer | Queued `Event → Rule → Run` dispatches, joined with their event and rule action |
 | `POST /v1/webhooks/github` | HMAC `X-Hub-Signature-256` | source `git` |
 | `POST /v1/webhooks/sentry` | HMAC `Sentry-Hook-Signature` | source `sentry` |
@@ -313,7 +337,7 @@ evoke sql "SELECT ref_id FROM record_fts WHERE record_fts MATCH 'sqlite' AND kin
 
 The bearer token and HMAC signatures are compared in constant time. A missing server secret fails closed with 503. Every other GET is served from `site/` with a strict CSP, `nosniff`, `X-Frame-Options: DENY`, and `strict-origin-when-cross-origin`.
 
-The [D1 migrations](worker/migrations) cover runs, artifacts, transcripts, events, rules, costs, and Foundations audits. The `record_fts` FTS5 index is maintained by insert triggers. Set `SENTRY_DSN` as an optional Worker secret to send unhandled HTTP 500 errors to Sentry. `npm run deploy` sets the health release from the current Git commit.
+The [D1 migrations](worker/migrations) cover runs, artifacts, transcripts, events, rules, costs, Foundations audits, and the read-only SQL tables `watchdog_runs` and `watchdog_incidents`. The `record_fts` FTS5 index is maintained by insert triggers. Set `SENTRY_DSN` as an optional Worker secret to send unhandled HTTP 500 errors to Sentry. `npm run deploy` sets the health release from the current Git commit.
 
 ```sh
 npm install

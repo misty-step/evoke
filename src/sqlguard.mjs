@@ -3,7 +3,8 @@
 // Fail-closed: a statement is accepted only when it is a single SELECT,
 // WITH ... SELECT, or EXPLAIN QUERY PLAN SELECT/WITH, and no mutating or
 // session-altering keyword appears anywhere outside string literals. Record
-// tables such as cost_events can be queried with the same SELECT rules.
+// tables such as cost_events, watchdog_runs and watchdog_incidents can be
+// queried with the same SELECT rules.
 
 const FORBIDDEN = new Set([
   'INSERT', 'UPDATE', 'DELETE', 'DROP', 'ALTER', 'ATTACH', 'DETACH', 'PRAGMA',
