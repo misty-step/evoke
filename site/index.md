@@ -2,7 +2,21 @@
 
 **Run from a ref. Record what it proves.**
 
-evoke boots a disposable VM at an exact commit, scrubs every byte that leaves it, and files the run in one cloud Record you can query from anywhere. One rule primitive, Event → Rule → Run, decides what runs when something happens.
+evoke boots a disposable VM at an exact commit, scrubs every byte that leaves it, and files a SHA-256-verified run in one cloud Record you can query from anywhere. One rule primitive, Event → Rule → Run, decides what runs when something happens.
+
+```sh
+npm install -g github:misty-step/evoke
+```
+
+## The pipeline
+
+Every recorded run takes the same five steps, which the site's hero stage plays for each verb and for a simulated `git push`:
+
+1. **Exact Git ref**: `owner/repo@ref` is resolved remotely with `git ls-remote`; annotated tags are peeled to a commit.
+2. **Disposable VM**: the command runs on a fresh Boat VM that is deleted only after the Record acknowledges.
+3. **Secret scrubber**: output, artifacts, and transcripts pass through `src/scrub.mjs`; secrets become `[REDACTED:<kind>]`.
+4. **SHA-256 R2 proof**: artifacts are content-addressed in R2 (`blobs/sha256/<hash>`), and the edge downgrades any "verified" claim it cannot match.
+5. **Queryable cloud Record**: D1 with FTS5, read-only through `evoke sql` from any host.
 
 ## The verbs
 
@@ -82,4 +96,4 @@ Workstations / Boat VMs / desktops → canonical scrubber (`src/scrub.mjs`) → 
 
 - Source: https://github.com/misty-step/evoke
 - Machine-readable summary: [llms.txt](llms.txt)
-- Walkthrough video: [media/walkthrough.mp4](media/walkthrough.mp4)
+- Walkthrough video (1440×900, about 15 seconds): [media/walkthrough.mp4](media/walkthrough.mp4)

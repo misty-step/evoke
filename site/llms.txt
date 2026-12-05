@@ -6,6 +6,11 @@ Source: https://github.com/misty-step/evoke
 Site: https://evoke.mistystep.io/
 Markdown version of the site: https://evoke.mistystep.io/index.md
 Health: https://evoke.mistystep.io/healthz
+Install: `npm install -g github:misty-step/evoke` (Node 22+, zero runtime dependencies)
+
+## Pipeline
+
+Exact Git ref (resolved remotely, tags peeled) → disposable Boat VM → canonical secret scrubber (`src/scrub.mjs`, `[REDACTED:<kind>]`) → SHA-256 content-addressed proof in R2 (`blobs/sha256/<hash>`) → queryable cloud Record (D1 + FTS5). A run is recorded only after the Record acknowledges; `evidence_status` is kept apart from `exit_code`.
 
 ## Verbs
 
