@@ -7,7 +7,7 @@ import { resolveRemoteRef } from './git.mjs';
 import { commandString, executeRun, prepareRunInputs, readPromptFile } from './run.mjs';
 import { request } from './api.mjs';
 import { enqueue, flushOutbox } from './outbox.mjs';
-import { postVerdictDuel, verdictPayload } from './verdict.mjs';
+import { blindedHypothesis, postVerdictDuel, verdictPayload } from './verdict.mjs';
 import { UsageError } from './errors.mjs';
 import { scrub, scrubValue } from './scrub.mjs';
 
@@ -342,6 +342,8 @@ export async function runTwincast(cfg, opts, io, env = process.env) {
     const { redact } = inputs[i];
     return cleanFactors({ ...map, cmd: commandString(arms[i].run.cmd.map((arg) => redact(arg).text)) }, redact);
   });
+
+  if (cfg.verdictUrl) blindedHypothesis(summary.hypothesis, summary.varied_factor, factors);
 
   await flushOutbox(cfg).catch(() => {});
   const results = await Promise.all(arms.map(async ({ role, label, run }, i) => {

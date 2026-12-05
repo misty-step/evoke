@@ -574,7 +574,7 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
       }
     }
 
-    const transcript = capTranscript(redact(raw.replace(/\n?__EVOKE_(BEGIN|END)__[^\n]*\n?/g, '\n')).text);
+    const transcript = capTranscript(redact(raw.replace(/^__EVOKE_(BEGIN|END)__[^\n]*\n?/gm, '')).text);
     const tUp = await uploadBlob(cfg, { bytes: Buffer.from(transcript, 'utf8'), filename: `${runId}.log`, kind: 'log', contentType: 'text/plain; charset=utf-8', runId });
 
     record = {
@@ -584,7 +584,7 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
       evidence_status: evidenceStatus({ record: opts.record, collectError, artifacts }),
       wall_ms: Date.now() - started,
       artifact_urls: artifacts.map((a) => a.url).filter(Boolean),
-      artifacts: artifacts.map(({ filename, sha256, bytes, acked, verified, queued }) => ({ filename, sha256, bytes, acked, verified, queued: queued || null })),
+      artifacts: artifacts.map(({ filename, url, sha256, bytes, acked, verified, queued }) => ({ filename, url, sha256, bytes, acked, verified, queued: queued || null })),
       transcript_key: tUp.r2_key || `blobs/sha256/${tUp.sha256}`,
       output_text: transcript.slice(-MAX_OUTPUT_TEXT),
       meta: { ...baseRecord.meta, sandbox, collect_error: collectError },
