@@ -4,7 +4,7 @@
 // reported to the test edge (/__log) so tests can assert ordering.
 
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, rmSync, appendFileSync } from 'node:fs';
+import { cpSync, mkdirSync, rmSync, appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const root = process.env.FAKE_BOAT_ROOT;
@@ -25,19 +25,29 @@ async function log(e) {
 if (cmd === 'new') {
   const id = `sbx_fake${Date.now().toString(36)}${Math.floor(Math.random() * 1e6)}`;
   mkdirSync(home(id), { recursive: true });
+  const vars = rest.includes('--no-env') ? {} : JSON.parse(process.env.FAKE_BOAT_ACCOUNT_ENV || '{}');
+  const logged = [...rest];
   for (let i = 0; i < rest.length; i += 1) {
     if (rest[i] === '--file') {
       const [remote, local] = rest[++i].split('=');
       const dest = join(home(id), remote);
       mkdirSync(dirname(dest), { recursive: true });
       cpSync(local, dest);
+      logged[i] = '…';
+    } else if (rest[i] === '--env') {
+      const assignment = rest[++i];
+      const eq = assignment.indexOf('=');
+      const key = assignment.slice(0, eq);
+      vars[key] = assignment.slice(eq + 1);
+      logged[i] = key;
     }
   }
+  writeFileSync(join(root, id, 'env.json'), JSON.stringify(vars), { mode: 0o600 });
   if (process.env.FAKE_BOAT_FAIL_NEW) {
     console.error('no capacity');
     process.exit(1);
   }
-  await log(`new ${id} ${rest.join(' ').replace(/--file \S+/g, '--file …')}`);
+  await log(`new ${id} ${logged.join(' ')}`);
   console.log(JSON.stringify({ sandbox: { id, state: 'running' } }));
 } else if (cmd === 'exec') {
   // boat exec [--json] [--stream] [--timeout <s>] <id> -- <argv...>
@@ -46,7 +56,9 @@ if (cmd === 'new') {
   const argv = rest.slice(dd + 1);
   const json = opts.includes('--json');
   const id = opts.filter((a, i) => !a.startsWith('--') && opts[i - 1] !== '--timeout')[0];
-  const env = { PATH: process.env.PATH, HOME: home(id), LANG: 'C.UTF-8' };
+  const envFile = join(root, id, 'env.json');
+  const vars = existsSync(envFile) ? JSON.parse(readFileSync(envFile, 'utf8')) : {};
+  const env = { PATH: process.env.PATH, HOME: home(id), LANG: 'C.UTF-8', ...vars };
   if (!json) {
     await log(`exec ${id}`);
     const r = spawnSync(argv[0], argv.slice(1), { stdio: 'inherit', env, cwd: home(id) });
