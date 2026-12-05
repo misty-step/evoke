@@ -21,7 +21,7 @@ export const isPermanentFailure = (status) =>
  * @param {{url: string, token: string, timeoutMs?: number}} cfg
  * @param {string} method
  * @param {string} path
- * @param {{ json?: unknown, body?: Uint8Array|string, headers?: Record<string,string>, auth?: boolean }} [opts]
+ * @param {{ json?: unknown, body?: Uint8Array|string, headers?: Record<string,string>, auth?: boolean, redirect?: RequestRedirect }} [opts]
  */
 export async function request(cfg, method, path, opts = {}) {
   const headers = { accept: 'application/json', ...(opts.headers || {}) };
@@ -42,6 +42,7 @@ export async function request(cfg, method, path, opts = {}) {
       method,
       headers,
       body,
+      redirect: opts.redirect,
       signal: AbortSignal.timeout(cfg.timeoutMs || 30_000),
     });
   } catch (err) {

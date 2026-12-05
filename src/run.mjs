@@ -19,9 +19,11 @@ import { enqueue, flushOutbox } from './outbox.mjs';
 import { parseRepoSpec, repoUrl, resolveRemoteRef } from './git.mjs';
 import { createBoat, runProcess, PULL_CHUNK_BYTES } from './boat.mjs';
 import { ProfileError, resolveRunProfile } from './profiles.mjs';
+import { UsageError } from './errors.mjs';
 
 export const EVIDENCE = Object.freeze(['verified', 'unverified', 'failed', 'none']);
 export const ARTIFACT_KINDS = Object.freeze(['video', 'screenshot', 'log', 'blob']);
+export const RUN_KINDS = Object.freeze(['build', 'verify', 'deploy', 'scout', 'canary', 'ops']);
 export const SETUP_FAILED_EXIT = 97;
 const MAX_TRANSCRIPT = 2 * 1024 * 1024;
 const MAX_OUTPUT_TEXT = 64 * 1024;
@@ -89,7 +91,7 @@ export async function hashSkills(names, skillsDir, optional = []) {
   return [...out.values()];
 }
 
-export function buildRunScript({ runId, repo, url, baseSha, ref, seat, command, record, outDir, duelId, prompt, stage, profile }) {
+export function buildRunScript({ runId, repo, url, baseSha, ref, seat, model, effort, command, record, outDir, duelId, prompt, stage, profile }) {
   const env = {
     EVOKE_RUN_ID: runId,
     EVOKE_REPO: repo,
@@ -99,6 +101,8 @@ export function buildRunScript({ runId, repo, url, baseSha, ref, seat, command, 
     EVOKE_DUEL_ID: duelId || '',
     EVOKE_SKILLS_DIR: '$HOME/.evoke/skills',
   };
+  if (model) env.EVOKE_MODEL = model;
+  if (effort) env.EVOKE_EFFORT = effort;
   if (prompt) env.EVOKE_PROMPT_FILE = '$HOME/.evoke/prompt.md';
   if (stage) env.EVOKE_STAGE_DIR = '$HOME/.evoke/stage';
   if (profile) {
@@ -308,11 +312,12 @@ export function parseRunArgs(argv) {
   const dd = argv.indexOf('--');
   const flags = dd === -1 ? argv : argv.slice(0, dd);
   const cmd = dd === -1 ? [] : argv.slice(dd + 1);
-  const opts = { record: false, dryRun: false, json: false, ttl: null, skills: [], mcps: [], envKeys: [], profile: null, profilesFile: null, seat: null, spec: null, prompt: null, promptFile: null, stage: null, cmd };
+  const opts = { record: false, dryRun: false, json: false, ttl: null, skills: [], mcps: [], envKeys: [], profile: null, profilesFile: null, seat: null, spec: null, prompt: null, promptFile: null, stage: null, runKind: 'ops', soloReason: null, cmd };
   for (let i = 0; i < flags.length; i += 1) {
     const a = flags[i];
-    const val = () => {
-      if (!flags[i + 1] || flags[i + 1].startsWith('--')) throw new Error(`${a} needs a value`);
+    const val = ({ allowEmpty = false } = {}) => {
+      const next = flags[i + 1];
+      if (next === undefined || (!allowEmpty && !next) || next.startsWith('--')) throw new Error(`${a} needs a value`);
       return flags[++i];
     };
     const names = () => val().split(',').map((s) => s.trim()).filter(Boolean);
@@ -324,6 +329,8 @@ export function parseRunArgs(argv) {
     else if (a === '--env') opts.envKeys.push(val());
     else if (a.startsWith('--env=')) throw new ProfileError('--env expects a variable NAME from the profile env_allowlist');
     else if (a === '--record') opts.record = true;
+    else if (a === '--kind') opts.runKind = val();
+    else if (a === '--solo-reason') opts.soloReason = val({ allowEmpty: true });
     else if (a === '--prompt') opts.promptFile = val();
     else if (a === '--stage') opts.stage = val();
     else if (a === '--ttl') opts.ttl = Number(val());
@@ -337,9 +344,17 @@ export function parseRunArgs(argv) {
   if (cmd.length === 0) throw new Error('missing command: evoke run <owner/repo@ref> -- <cmd...>');
   if (opts.ttl !== null && (!Number.isInteger(opts.ttl) || opts.ttl < 60 || opts.ttl > 86_400)) throw new Error('--ttl must be an integer between 60 and 86400 seconds');
   if (opts.seat && !/^[A-Za-z0-9_.:-]{1,64}$/.test(opts.seat)) throw new Error('--seat must be 1-64 chars of [A-Za-z0-9_.:-]');
+  validateRunKind(opts);
   if (opts.promptFile !== null) opts.prompt = readPromptFile(opts.promptFile);
   if (opts.stage !== null) opts.stage = checkStageDir(opts.stage);
   return opts;
+}
+
+function validateRunKind({ runKind = 'ops', duelId, soloReason }) {
+  if (!RUN_KINDS.includes(runKind)) throw new UsageError(`--kind must be one of: ${RUN_KINDS.join(', ')}`);
+  if (runKind === 'build' && !duelId && !soloReason?.trim()) {
+    throw new UsageError('Solo build runs require --solo-reason "<why>" (prefer evoke duel for builds to maintain Duel Coverage %)');
+  }
 }
 
 function scopedScrubber(profile, env) {
@@ -359,18 +374,32 @@ function scopedScrubber(profile, env) {
   };
 }
 
+export async function prepareRunInputs(cfg, opts, env = process.env) {
+  const scoped = resolveRunProfile(opts, env);
+  const profile = scoped?.profile;
+  const redact = profile ? scopedScrubber(profile, env) : scrub;
+  const skills = await hashSkills([...(profile?.skills || []), ...(opts.skills || [])], cfg.skillsDir, profile?.optional_skills);
+  if (profile) {
+    for (const { url, command, args } of Object.values(scoped.mcp.mcpServers)) {
+      if ([url, command, ...(args || [])].some((value) => value && redact(value).redactions)) {
+        throw new ProfileError('MCP configuration contains a credential; use environment variable references');
+      }
+    }
+  }
+  return { scoped, redact, skills };
+}
+
 /**
  * Execute one recorded run. `io` receives { out, err } writers.
  * Returns { exitCode, record, ack }.
  */
-export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) }, env = process.env) {
+export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) }, env = process.env, prepared = null) {
+  validateRunKind(opts);
   const started = Date.now();
   const runId = opts.runId || newId('run');
-  const scoped = resolveRunProfile(opts, env);
+  const { scoped, redact, skills } = prepared ?? await prepareRunInputs(cfg, opts, env);
   const profile = scoped?.profile;
   const ttl = opts.ttl ?? profile?.default_ttl ?? 3600;
-  const redact = profile ? scopedScrubber(profile, env) : scrub;
-  const skills = await hashSkills([...(profile?.skills || []), ...(opts.skills || [])], cfg.skillsDir, profile?.optional_skills);
   const profileMeta = profile && {
     profile: profile.name,
     capabilities: profile.capabilities,
@@ -386,13 +415,6 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
     env_keys: profileMeta.env_keys,
     default_ttl: profile.default_ttl,
   };
-  if (profile) {
-    for (const { url, command, args } of Object.values(scoped.mcp.mcpServers)) {
-      if ([url, command, ...(args || [])].some((value) => value && redact(value).redactions)) {
-        throw new ProfileError('MCP configuration contains a credential; use environment variable references');
-      }
-    }
-  }
   let resolved = opts.resolved;
   let resolveError = null;
   if (!resolved) {
@@ -414,7 +436,7 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
   const recordedCommand = redact(profile ? commandString(opts.cmd.map((arg) => redact(arg).text)) : command).text;
   const outDir = `/tmp/evoke-out/${runId}`;
   const boat = createBoat(cfg);
-  const scriptArgs = { runId, repo, url: resolved.url, baseSha: resolved.base_sha || '<unresolved>', ref: resolved.ref, seat: opts.seat, command, record: opts.record, outDir, duelId: opts.duelId, prompt: Boolean(opts.prompt), stage: Boolean(opts.stage), profile: Boolean(profile) };
+  const scriptArgs = { runId, repo, url: resolved.url, baseSha: resolved.base_sha || '<unresolved>', ref: resolved.ref, seat: opts.seat, model: opts.model, effort: opts.effort, command, record: opts.record, outDir, duelId: opts.duelId, prompt: Boolean(opts.prompt), stage: Boolean(opts.stage), profile: Boolean(profile) };
   const script = buildRunScript(scriptArgs);
   const promptText = opts.prompt ? redact(opts.prompt).text : null;
   const runCommand = 'bash "$HOME/.evoke/run.sh"';
@@ -453,6 +475,8 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
       ...(promptText ? { prompt_sha256: await sha256Hex(promptText) } : {}),
       ...(opts.meta || {}),
       ...profileMeta,
+      run_kind: opts.runKind ?? 'ops',
+      ...(opts.soloReason?.trim() ? { solo_reason: redact(opts.soloReason.trim()).text } : {}),
     },
   };
 
@@ -483,7 +507,7 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
   }
 
   // Deliver anything left over from earlier runs first.
-  await flushOutbox(cfg).catch(() => {});
+  if (opts.flushPending !== false) await flushOutbox(cfg).catch(() => {});
 
   const local = mkdtempSync(join(tmpdir(), 'evoke-run-'));
   const files = [];
@@ -567,7 +591,7 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
     io.err(`evoke: ${error}\n`);
     if (!record) {
       record = { ...baseRecord, head_sha: null, exit_code: exitCode, evidence_status: opts.record ? 'failed' : 'none', wall_ms: Date.now() - started, artifact_urls: [], transcript_key: null, output_text: redact(raw).text.slice(-MAX_OUTPUT_TEXT), meta: { ...baseRecord.meta, sandbox, error }, created_at: new Date().toISOString() };
-      if (sandbox) ack = await postRunRecord(cfg, record);
+      if (sandbox || opts.duelId) ack = await postRunRecord(cfg, record);
     }
   } finally {
     process.removeListener('SIGINT', onSigint);

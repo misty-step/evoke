@@ -5,7 +5,8 @@ import { request } from './api.mjs';
 import { checkReadOnlySql } from './sqlguard.mjs';
 import { flushOutbox, listOutbox } from './outbox.mjs';
 import { executeRun, parsePutArgs, parseRunArgs, putFile } from './run.mjs';
-import { parseCouncilArgs, runCouncil, UsageError } from './council.mjs';
+import { parseCouncilArgs, runCouncil } from './council.mjs';
+import { UsageError } from './errors.mjs';
 import { parseDuelArgs, runDuel } from './duel.mjs';
 import { parseSyncArgs, runSync } from './sync.mjs';
 import { readFileSync } from 'node:fs';
@@ -20,21 +21,25 @@ const HELP = `evoke ${VERSION} - self-recording execution and a universal cloud 
 Usage:
   evoke run <owner/repo@ref> [--profile <name>] [--profiles-file <file>] [--skills <a,b>]
             [--mcp <a,b>] [--env <KEY>]... [--seat <name>] [--prompt <file>] [--stage <dir>]
+            [--kind <build|verify|deploy|scout|canary|ops>] [--solo-reason <why>]
             [--record] [--ttl <sec>] [--dry-run] [--json] -- <cmd...>
-      --profile <name>  provision the profile's skills, MCP servers, and allowed host variables
-      --env <KEY>       select an allowed host variable (repeat to select multiple)
       --profile <name>  select task skills, MCP servers, allowed environment keys, and default TTL
       --mcp <a,b>      add named MCP servers to the selected profile
       --env <KEY>      forward only requested keys from the profile's allowlist
       --prompt <file>  upload <file> (scrubbed) to the VM as $EVOKE_PROMPT_FILE
       --stage <dir>    tar <dir> (max 32 MiB gzipped) and unpack it in the VM at $EVOKE_STAGE_DIR
+      --kind <kind>    classify the run in the Record (default ops)
+      --solo-reason   required for a solo build
   evoke profiles list [--profiles-file <file>] [--json]
   evoke profiles show <name> [--profiles-file <file>] [--json]
   evoke put <file> [--run <id>] [--kind video|screenshot|log|blob] [--json]
   evoke sql "<SELECT ...>" [--json | --table]
   evoke events [--since <cursor>] [--type <type>] [--limit <n>] [--ack <id>] [--json]
   evoke council --question "..." [--chair fable|astra] [--dry-run] [--json]
-  evoke duel --repo <owner/repo@ref> --vary <factor> --a <spec> --b <spec> [--judge human|frontier] [--dry-run] [--json]
+  evoke duel --repo <owner/repo@ref> --hypothesis <text> --vary <skill|mcp|model|effort|prompt>
+             --control <spec> --treatment <spec> [--judge <verdict:human|verdict:frontier|human|frontier>]
+             [--profile <name>] [--ttl <sec>] [--record] [--dry-run] [--json] -- <cmd...>
+      --a / --b        aliases for --control / --treatment
   evoke rules list [--all] [--source <src>] [--json]
   evoke rules add --id <id> --source <src> --event <type> [--repo <owner/repo>] --action-kind <run|council|duel>
                   [--target <repo@ref>] [--cmd <cmd>] [--preset <p>] [--filter <path=value>]... [--json]
@@ -46,7 +51,8 @@ Usage:
 
 Configuration comes from the environment or ~/.config/evoke/evoke.env:
   EVOKE_URL (default https://evoke.mistystep.io), EVOKE_API_TOKEN, EVOKE_GIT_BASE,
-  EVOKE_BOAT_BIN, EVOKE_STATE_DIR, EVOKE_HOST.
+  EVOKE_BOAT_BIN, EVOKE_STATE_DIR, EVOKE_HOST, VERDICT_URL,
+  CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET.
 `;
 
 const stdio = { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) };
@@ -319,7 +325,7 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
       }
       case 'duel': {
         const opts = parseDuelArgs(rest);
-        const { exitCode, result } = await runDuel(cfg, opts, io);
+        const { exitCode, result } = await runDuel(cfg, opts, io, env);
         emitJson(io, result);
         return exitCode;
       }

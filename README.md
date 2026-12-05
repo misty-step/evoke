@@ -26,6 +26,8 @@ Configuration comes from the environment, or from `~/.config/evoke/evoke.env` (k
 | `EVOKE_STATE_DIR` | `~/.local/state/evoke` | Outbox, sync cursors, duel keys |
 | `EVOKE_HOST` | short hostname | Host label on runs and transcripts |
 | `EVOKE_SKILLS_DIR` | `~/.claude/skills` | Where `--skills` names resolve |
+| `VERDICT_URL` | (none) | Base URL for automatic blind duel registration |
+| `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | (none) | Optional Cloudflare Access service token for Verdict |
 
 ## Verbs
 
@@ -49,10 +51,11 @@ evoke rules apply -f examples/evoke.yaml
 evoke rules list --all
 evoke rules disable feedback-triage
 
-# 5. Fixed shapes.
+# 5. Compare two build approaches or convene a council.
 evoke council --question "Ship v0.1 today?" --dry-run --json
-evoke duel --repo acme/example@v1.0 --vary skills \
-  --a 'cmd=npm test,skills=tdd' --b 'cmd=npm test,skills=tdd-v2' --dry-run
+evoke duel --repo acme/example@v1.0 --hypothesis "A structured brief yields a clearer result" \
+  --vary prompt --control structured-spec --treatment high-bitrate-dump \
+  --judge verdict:human --record -- ./build.sh
 ```
 
 `evoke outbox [--flush]` lists or delivers anything still waiting for the edge to acknowledge.
@@ -78,6 +81,16 @@ evoke duel --repo acme/example@v1.0 --vary skills \
 The edge checks a `verified` claim too. If any referenced artifact is missing from the Record, it stores the run as `unverified`.
 
 `--dry-run` prints the full plan, including the in-VM script, and never calls Boat or the Record. If the ref cannot be resolved, the plan reports `resolve_error` and `base_sha: null`. A real run fails closed instead.
+
+Use `--kind build|verify|deploy|scout|canary|ops` to classify a run. The default is `ops`. A solo build requires a non-empty `--solo-reason`, for example `evoke run acme/example@main --kind build --solo-reason "urgent hotfix" -- ./build.sh`. The Record stores the classification as `meta.run_kind` and the reason as `meta.solo_reason`.
+
+**Duel Coverage %** is the percentage of recorded build runs with a `duel_id`. Each duel contributes two build runs. The query returns `NULL` for the percentage when there are zero classified builds.
+
+```sh
+evoke sql "SELECT COUNT(duel_id) AS duel_build_runs, COUNT(*) AS build_runs,
+  100.0 * COUNT(duel_id) / NULLIF(COUNT(*), 0) AS duel_coverage_pct
+  FROM runs WHERE json_extract(meta_json, '$.run_kind') = 'build'"
+```
 
 #### Task-scoped profiles
 
@@ -126,9 +139,13 @@ The seats are a frozen constant in [`src/council.mjs`](src/council.mjs): `claude
 
 ### `evoke duel`
 
-`--vary` names exactly one factor (`cmd`, `seat`, `skills`, or `prompt`). `--a` and `--b` must differ on that factor and nothing else (`diff_count == 1`). Identical arms, multi-factor arms, or a mismatched `--vary` exit 2. Both arms run in parallel on separate disposable VMs at one resolved `base_sha`, recorded under a shared `duel_id`. A `duel.ready` event is emitted for `verdict`. The blind X/Y mapping stays local in `~/.local/state/evoke/duels/`; only a salted commitment goes to the Record.
+Use `evoke duel` for builds. State a hypothesis, name one factor with `--vary skill|mcp|model|effort|prompt`, and supply `--control` and `--treatment` specs. Each spec can be a scalar for the varied factor, comma-separated key-value pairs such as `seat=claude-opus-5-5,skills=animate`, or a JSON object such as `{"model":"gpt-6.2-sol","skill":["animate"]}`. The command after `--` and shared flags such as `--seat`, `--skills`, `--mcp`, and `--profile` apply to both arms. Arm specs can override factor values. Identical arms, multiple differences, or a mismatch with `--vary` exit 2 before a VM boots.
 
-Arm specs are `key=value` pairs (`cmd=npm test,skills=tdd+lint`) or JSON (`{"cmd":"npm test","skills":["tdd"]}`).
+Skills and MCP servers use the run engine's provisioning. Select a profile to vary named MCP servers. The command can read `$EVOKE_MODEL` (also `$EVOKE_SEAT`), `$EVOKE_EFFORT`, or the inline arm prompt via `$EVOKE_PROMPT_FILE`. `--record` collects evidence from `$EVOKE_OUT`. The two arms run in parallel on separate VMs from a single resolved `base_sha`. Both build records carry the `duel_id`, hypothesis, varied factor, and effective factor values.
+
+`--judge` accepts `human` (default), `frontier`, `verdict:human`, or `verdict:frontier`. With `VERDICT_URL` configured, Evoke submits plain-text results to `POST /api/duels`. Verdict assigns the slots visible to judges. Evoke saves its salted A/B mapping locally under `$EVOKE_STATE_DIR/duels`. The JSON summary and the Record's `duel.completed` event carry the experiment, run and evidence references, and registration status. An unset URL reports `unwired`. A retryable failure reports `queued` and can be retried with `evoke outbox --flush`. A permanent HTTP rejection reports `rejected`. Registration status leaves the arm exit codes intact.
+
+`--a` and `--b` remain aliases for `--control` and `--treatment`. The legacy pair still accepts embedded `cmd=` specs and `--vary cmd`. `skills`, `seat`, and `prompt_style` normalize to `skill`, `model`, and `prompt`.
 
 ### `evoke rules`: Event → Rule → Run
 

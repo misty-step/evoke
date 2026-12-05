@@ -8,6 +8,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { request } from './api.mjs';
+import { postVerdictDuel } from './verdict.mjs';
 
 function atomicWrite(file, data) {
   const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
@@ -24,7 +25,7 @@ export function outboxDir(cfg) {
 /**
  * Persist a request for later delivery.
  * @param {object} cfg
- * @param {{ method: string, path: string, json?: unknown, body_b64?: string, headers?: object, then?: object, label?: string }} item
+ * @param {{ method: string, path: string, json?: unknown, body_b64?: string, headers?: object, then?: object, label?: string, destination?: string }} item
  */
 let seq = 0;
 
@@ -49,6 +50,7 @@ export function listOutbox(cfg) {
 
 /** Send one outbox item. Resolves to the API response, throws ApiError otherwise. */
 export function sendItem(cfg, item) {
+  if (item.destination === 'verdict') return postVerdictDuel(cfg, item.json);
   const opts = { headers: item.headers || {} };
   if (item.json !== undefined) opts.json = item.json;
   if (item.body_b64 !== undefined) opts.body = Buffer.from(item.body_b64, 'base64');
@@ -56,14 +58,17 @@ export function sendItem(cfg, item) {
 }
 
 /**
- * Deliver queued items in order. Stops at the first retryable failure (the
- * edge is probably down); permanently rejected items move to outbox/dead/.
+ * Deliver queued items in order per destination. A retryable failure pauses
+ * that destination. Permanently rejected items move to outbox/dead/.
  */
 export async function flushOutbox(cfg, { send = sendItem } = {}) {
   const result = { sent: 0, dead: 0, pending: 0, errors: [] };
-  const items = listOutbox(cfg);
-  for (let i = 0; i < items.length; i += 1) {
-    const item = items[i];
+  const paused = new Set();
+  for (const item of listOutbox(cfg)) {
+    if (paused.has(item.destination)) {
+      result.pending += 1;
+      continue;
+    }
     try {
       const res = await send(cfg, item);
       if (!res.ack) throw new Error(`no ack (HTTP ${res.status})`);
@@ -79,8 +84,8 @@ export async function flushOutbox(cfg, { send = sendItem } = {}) {
       }
       const { file, ...rest } = item;
       atomicWrite(file, JSON.stringify({ ...rest, attempts: (item.attempts || 0) + 1, last_error: err.message }));
-      result.pending = items.length - i;
-      return result;
+      paused.add(item.destination);
+      result.pending += 1;
     }
   }
   return result;
