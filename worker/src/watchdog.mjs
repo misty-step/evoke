@@ -94,14 +94,18 @@ export async function watchdogStatus(db, now = Date.now()) {
     const { results_json, ...run } = latest;
     latest_run = { ...run, results: JSON.parse(results_json) };
   }
+  const surfaces = Object.fromEntries(SURFACES.map(({ id }, index) => {
+    const [row] = latestBySurface[index].results;
+    return [id, row ? { run_id: row.run_id, checked_at: row.checked_at, ...JSON.parse(row.result) } : null];
+  }));
   return {
     ok: true,
     latest_run,
     active_incidents,
-    surfaces: Object.fromEntries(SURFACES.map(({ id }, index) => {
-      const [row] = latestBySurface[index].results;
-      return [id, row ? { run_id: row.run_id, checked_at: row.checked_at, ...JSON.parse(row.result) } : null];
-    })),
+    surfaces,
     stale: !latest || now - Date.parse(latest.checked_at) > STALE_MS,
+    incidents: active_incidents,
+    live: Object.values(surfaces).filter((surface) => surface?.status === 'PASS').length,
+    total: SURFACES.length,
   };
 }
