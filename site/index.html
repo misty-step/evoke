@@ -3,335 +3,206 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>evoke · run from a ref, record what it proves</title>
-  <meta name="description" content="evoke runs commands from an exact Git ref on a disposable VM, scrubs every byte that leaves it, and files the run in one queryable cloud Record.">
+  <title>Evoke — Run two paths from one commit</title>
+  <meta name="description" content="Run two isolated builds from the same commit with evoke twincast. Change one factor, compare the results, and keep the evidence.">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#F4F5F6" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#10141C" media="(prefers-color-scheme: dark)">
   <link rel="icon" type="image/svg+xml" href="logo-mark.svg">
   <link rel="preload" href="fonts/instrument-serif-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="alternate" type="text/markdown" href="index.md" title="evoke (Markdown)">
+  <link rel="alternate" type="text/markdown" href="index.md" title="Evoke in Markdown">
   <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="app.css">
   <script src="app.js"></script>
+  <script type="module" src="stage.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
 
   <header class="masthead">
-    <div class="wrap masthead-row">
-      <a class="lockup" href="/" aria-label="evoke home">
-        <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><polygon class="mark-slash-0" points="3.5,26 9.5,6 14.3,6 8.3,26"/><polygon class="mark-slash-1" points="11.3,26 17.3,6 22.1,6 16.1,26"/><polygon class="mark-slash-2" points="19.1,26 25.1,6 29.5,6 23.5,26"/></svg>
-        <span>evoke</span>
-      </a>
-      <nav class="nav" aria-label="Sections">
-        <a href="#verbs">Verbs</a>
-        <a href="#rules">Rules</a>
-        <a href="#architecture">Architecture</a>
-        <a href="#walkthrough">Walkthrough</a>
-        <a href="https://github.com/misty-step/evoke" target="_blank" rel="noopener noreferrer">GitHub</a>
-      </nav>
+    <a class="lockup" href="/" aria-label="Evoke home">
+      <span class="companion" aria-hidden="true"></span>
+      <span>evoke</span>
+    </a>
+    <nav class="nav" aria-label="Primary">
+      <a href="#why-now">Why Evoke</a>
+      <a href="#how-it-works">How it works</a>
+      <a href="#evidence">Evidence</a>
+    </nav>
+    <div class="nav-actions">
+      <a class="button nav-cta" href="#try-evoke">Try Evoke <span aria-hidden="true">↗</span></a>
       <button type="button" class="theme-toggle" data-choice="system" aria-label="Color theme: Auto, following the system. Switch to light." title="Theme: Auto">
-        <svg class="theme-icon" data-icon="system" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="6.25"/><path class="fill" d="M10 3.75a6.25 6.25 0 0 1 0 12.5z"/></svg>
-        <svg class="theme-icon" data-icon="light" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="3.5"/><path d="M10 1.75v2M10 16.25v2M1.75 10h2M16.25 10h2M4.17 4.17l1.41 1.41M14.42 14.42l1.41 1.41M4.17 15.83l1.41-1.41M14.42 5.58l1.41-1.41"/></svg>
-        <svg class="theme-icon" data-icon="dark" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M16.25 12.1A6.75 6.75 0 0 1 7.9 3.75a6.75 6.75 0 1 0 8.35 8.35z"/></svg>
+        <svg class="theme-icon" data-icon="system" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.25"/><path class="fill" d="M10 3.75a6.25 6.25 0 0 1 0 12.5z"/></svg>
+        <svg class="theme-icon" data-icon="light" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.5"/><path d="M10 1.75v2M10 16.25v2M1.75 10h2M16.25 10h2M4.17 4.17l1.41 1.41M14.42 14.42l1.41 1.41M4.17 15.83l1.41-1.41M14.42 5.58l1.41-1.41"/></svg>
+        <svg class="theme-icon" data-icon="dark" viewBox="0 0 20 20" aria-hidden="true"><path d="M16.25 12.1A6.75 6.75 0 0 1 7.9 3.75a6.75 6.75 0 1 0 8.35 8.35z"/></svg>
       </button>
     </div>
   </header>
 
   <main id="main">
     <section class="hero" aria-labelledby="thesis">
+      <div class="hero-stage" aria-hidden="true">
+        <canvas id="hero-canvas"></canvas>
+      </div>
+      <div class="hero-scrim" aria-hidden="true"></div>
       <div class="hero-copy">
-        <p class="eyebrow">evoke v0.1 · Misty Step</p>
-        <h1 id="thesis">Run from a ref.<br>Record what<br>it proves<span class="ms-stop">.</span></h1>
-        <p class="lede">evoke boots a disposable VM at an exact commit, scrubs every byte that leaves it, and files a SHA-256-verified run in one cloud Record you can query from anywhere.</p>
-        <div class="actions">
-          <a class="btn-primary" href="https://github.com/misty-step/evoke" target="_blank" rel="noopener noreferrer">View on GitHub<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 11 11 5M6 5h5v5"/></svg></a>
-          <div class="install">
-            <code id="cmd-install"><span class="prompt" aria-hidden="true">$ </span>npm install -g github:misty-step/evoke</code>
-            <button type="button" class="copy-icon" data-copy="cmd-install" aria-label="Copy install command">
-              <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><g class="glyph-copy"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5"/></g><path class="glyph-check" pathLength="1" d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
-            </button>
-          </div>
-        </div>
-        <p class="hero-meta">Node 22+ · zero runtime dependencies · MIT</p>
+        <p class="hero-command"><code>evoke twincast</code></p>
+        <h1 id="thesis">
+          <span>Run two paths</span>
+          <span>from one commit.</span>
+          <span class="hero-accent">Prove which one wins.</span>
+        </h1>
+        <p class="hero-sub">Change one factor. Run both builds in parallel.<br class="hero-break"> Keep the evidence behind your decision.</p>
       </div>
-
-      <div class="hero-plane">
-        <div class="stage" id="verbs" data-verb="run">
-          <div class="stage-bar">
-            <div class="verbs" role="tablist" aria-label="evoke verbs">
-              <button type="button" role="tab" id="verb-run" data-verb="run" aria-controls="stage-panel" aria-selected="true"><span class="pre">evoke </span>run</button>
-              <button type="button" role="tab" id="verb-sql" data-verb="sql" aria-controls="stage-panel" aria-selected="false" tabindex="-1"><span class="pre">evoke </span>sql</button>
-              <button type="button" role="tab" id="verb-rules" data-verb="rules" aria-controls="stage-panel" aria-selected="false" tabindex="-1"><span class="pre">evoke </span>rules</button>
-              <button type="button" role="tab" id="verb-twincast" data-verb="twincast" aria-controls="stage-panel" aria-selected="false" tabindex="-1"><span class="pre">evoke </span>twincast</button>
-              <button type="button" role="tab" id="verb-council" data-verb="council" aria-controls="stage-panel" aria-selected="false" tabindex="-1"><span class="pre">evoke </span>council</button>
-            </div>
-          </div>
-
-          <div class="stage-panel" role="tabpanel" id="stage-panel" aria-labelledby="verb-run">
-            <ol class="err" aria-label="Event, Rule, Run">
-              <li data-err="event">Event</li>
-              <li data-err="rule">Rule</li>
-              <li data-err="run" data-on="true">Run</li>
-            </ol>
-
-            <div class="pipe" role="img" aria-labelledby="pipe-title">
-              <span class="visually-hidden" id="pipe-title">Pipeline: exact Git ref, then a disposable VM, then the secret scrubber, then a SHA-256 proof in R2, then the queryable cloud Record.</span>
-              <svg class="rail" viewBox="0 0 100 2" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-                <line class="conduit" x1="10" y1="1" x2="90" y2="1"/>
-                <line class="flow" x1="10" y1="1" x2="30" y2="1" data-on="true"/>
-                <line class="flow" x1="30" y1="1" x2="50" y2="1" data-on="true"/>
-                <line class="flow" x1="50" y1="1" x2="70" y2="1" data-on="true"/>
-                <line class="flow" x1="70" y1="1" x2="90" y2="1" data-on="true"/>
-              </svg>
-              <div class="node" data-step="0" data-state="done" aria-hidden="true">
-                <svg class="box" viewBox="0 0 36 36" focusable="false"><rect class="ring" x="1" y="1" width="34" height="34" rx="4"/><rect class="sq" x="1" y="1" width="34" height="34" rx="4"/><g class="icon" transform="translate(10 10)"><circle cx="8" cy="8" r="3"/><path d="M0 8h5M11 8h5"/></g></svg>
-                <span class="label">Exact Git Ref</span>
-                <span class="sub">v1.0 → 7326fa9</span>
-              </div>
-              <div class="node" data-step="1" data-state="done" aria-hidden="true">
-                <svg class="box" viewBox="0 0 36 36" focusable="false"><rect class="ring" x="1" y="1" width="34" height="34" rx="4"/><rect class="sq" x="1" y="1" width="34" height="34" rx="4"/><g class="icon" transform="translate(10 10)"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 6h13M4 4.25h1"/></g></svg>
-                <span class="label">Disposable VM</span>
-                <span class="sub">fresh, then deleted</span>
-              </div>
-              <div class="node" data-step="2" data-state="done" aria-hidden="true">
-                <svg class="box" viewBox="0 0 36 36" focusable="false"><rect class="ring" x="1" y="1" width="34" height="34" rx="4"/><rect class="sq" x="1" y="1" width="34" height="34" rx="4"/><g class="icon" transform="translate(10 10)"><path d="M1.5 4h13M1.5 8h4M1.5 12h8"/><rect class="solid" x="7.5" y="6.5" width="7" height="3" rx=".5"/></g></svg>
-                <span class="label">Secret Scrubber</span>
-                <span class="sub">[REDACTED:kind]</span>
-              </div>
-              <div class="node" data-step="3" data-state="done" aria-hidden="true">
-                <svg class="box" viewBox="0 0 36 36" focusable="false"><rect class="ring" x="1" y="1" width="34" height="34" rx="4"/><rect class="sq" x="1" y="1" width="34" height="34" rx="4"/><g class="icon" transform="translate(10 10)"><path d="M6 1.5 4.5 14.5M11.5 1.5 10 14.5M2 5.5h12.5M1.5 10.5h12.5"/></g></svg>
-                <span class="label">SHA-256 R2 Proof</span>
-                <span class="sub">blobs/sha256/…</span>
-              </div>
-              <div class="node" data-step="4" data-state="done" aria-hidden="true">
-                <svg class="box" viewBox="0 0 36 36" focusable="false"><rect class="ring" x="1" y="1" width="34" height="34" rx="4"/><rect class="sq" x="1" y="1" width="34" height="34" rx="4"/><g class="icon" transform="translate(10 10)"><ellipse cx="8" cy="3.5" rx="6" ry="2"/><path d="M2 3.5v9c0 1.1 2.7 2 6 2s6-.9 6-2v-9M2 8c0 1.1 2.7 2 6 2s6-.9 6-2"/></g></svg>
-                <span class="label">Queryable Cloud Record</span>
-                <span class="sub">D1 · FTS5 · R2</span>
-              </div>
-            </div>
-
-            <div class="readout">
-              <div class="readout-cmd">
-                <code id="stage-cmd"><span class="prompt" aria-hidden="true">$ </span>evoke run acme/example@v1.0 --record --seat fable --skills tdd -- npm test</code>
-                <button type="button" class="copy-icon" data-copy="stage-cmd" aria-label="Copy command">
-                  <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><g class="glyph-copy"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5"/></g><path class="glyph-check" pathLength="1" d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>
-                </button>
-              </div>
-              <pre class="readout-out" tabindex="0" aria-label="Output"><code id="stage-out">{
-  "run_id": "run_0mx9drgiq536890fb80f14022",
-  "repo": "acme/example",
-  "ref": "v1.0",
-  "base_sha": "7326fa93ed019628549b3099de4d1363f0f1af7c",
-  "meta": { "ref_type": "annotated_tag", "peeled": true },
-  "seat": "fable",
-  "skill_hashes": { "tdd": "ddd04abbfaa0c78c…" },
-  "exit_code": 0,
-  "output_text": "… token=[REDACTED:env_secret] …",
-  "artifacts": [{ "filename": "report.json",
-    "sha256": "5c1e0f2a…", "verified": true }],
-  "evidence_status": "verified",
-  "ack": true
-}</code></pre>
-            </div>
-          </div>
-
-          <div class="stage-foot">
-            <button type="button" class="simulate">
-              <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 3.5v9l7-4.5z"/></svg>
-              Simulate Event → Rule → Run
-            </button>
-            <p class="stage-status" id="stage-status">evoke run · recorded · evidence verified</p>
-          </div>
-        </div>
-      </div>
-      <p class="status visually-hidden" role="status" aria-live="polite"></p>
-    </section>
-
-    <section class="section" aria-labelledby="guarantees-title">
-      <div class="wrap">
-      <h2 id="guarantees-title">Fail closed, every time<span class="ms-stop">.</span></h2>
-      <dl class="guarantees">
-        <div>
-          <dt>A ref is a commit</dt>
-          <dd><code>base_sha</code> is resolved remotely and annotated tags are peeled, so a run never starts from a tag object or a local checkout.</dd>
-        </div>
-        <div>
-          <dt>Acknowledged, then deleted</dt>
-          <dd>The VM is torn down only after the Record answers 200 or 201. If the edge is down, the run waits in a local outbox.</dd>
-        </div>
-        <div>
-          <dt>Exit code is not evidence</dt>
-          <dd><code>evidence_status</code> is recorded apart from <code>exit_code</code>, and the edge downgrades any “verified” claim it cannot match by SHA-256.</dd>
-        </div>
-        <div>
-          <dt>One scrubber</dt>
-          <dd>The CLI, the shippers, and the Worker import the same <code>src/scrub.mjs</code>, so a token is redacted the same way everywhere.</dd>
-        </div>
-      </dl>
+      <div class="hero-tools">
+        <a class="hero-next" href="#why-now" aria-label="Scroll to Why Evoke">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12m-5-5 5 5 5-5"/></svg>
+        </a>
+        <button type="button" class="motion-toggle" aria-label="Pause hero animation" title="Pause hero animation" hidden>
+          <svg class="pause-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 5v10m5-10v10"/></svg>
+          <svg class="play-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 5 8 5-8 5z"/></svg>
+        </button>
       </div>
     </section>
 
-    <section class="section" id="rules" aria-labelledby="rules-title">
-      <div class="wrap">
-      <h2 id="rules-title">Event → Rule → Run<span class="ms-stop">.</span></h2>
-      <p class="section-lead">Webhooks, cron ticks, studio loops, and repo audits are one primitive. Six sources, one declarative file, one append-only history you can query with <code>evoke sql</code>.</p>
-      <ol class="flow">
-        <li>
-          <span class="flow-step">01</span>
-          <h3>Event</h3>
-          <p>A signed webhook, a clock tick, or <code>POST /v1/events</code> from a service lands on the edge bus.</p>
-        </li>
-        <li>
-          <span class="flow-step">02</span>
-          <h3>Rule</h3>
-          <p>The latest active version of each rule matches on source, event type, repo, and payload filter.</p>
-        </li>
-        <li>
-          <span class="flow-step">03</span>
-          <h3>Dispatch</h3>
-          <p>Each match appends one queued row to <code>rule_dispatches</code>. A redelivered event never dispatches twice.</p>
-        </li>
-        <li>
-          <span class="flow-step">04</span>
-          <h3>Run</h3>
-          <p>A scheduler claims the dispatch and runs it as <code>evoke run</code>, <code>council</code>, or <code>twincast</code>, recorded.</p>
-        </li>
-      </ol>
-      <table class="owns sources">
-        <caption class="visually-hidden">The six event sources, how each arrives, and an example rule for each</caption>
-        <thead>
-          <tr><th scope="col">Source</th><th scope="col">Arrives as</th><th scope="col">Example rule</th></tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td data-label="Source"><code>git</code></td>
-            <td data-label="Arrives as">Signed GitHub webhook: <code>push</code>, <code>pull_request.*</code></td>
-            <td data-label="Example rule">Push to <code>main</code> on <code>acme/api</code> runs <code>npm test</code></td>
-          </tr>
-          <tr>
-            <td data-label="Source"><code>mirari</code></td>
-            <td data-label="Arrives as"><code>POST /v1/events</code> with the bearer token</td>
-            <td data-label="Example rule"><code>proposal.created</code> convenes a council</td>
-          </tr>
-          <tr>
-            <td data-label="Source"><code>sentry</code></td>
-            <td data-label="Arrives as">Signed Sentry webhook: <code>issue.created</code></td>
-            <td data-label="Example rule">A new error-level issue runs the smoke suite</td>
-          </tr>
-          <tr>
-            <td data-label="Source"><code>feedback</code></td>
-            <td data-label="Arrives as">Signed Scry webhook: <code>feedback.created</code></td>
-            <td data-label="Example rule">Feedback on <code>acme/web</code> goes to a triage council</td>
-          </tr>
-          <tr>
-            <td data-label="Source"><code>clock</code></td>
-            <td data-label="Arrives as">The Worker's own cron: <code>clock.daily_reflect</code></td>
-            <td data-label="Example rule">A nightly <code>npm audit</code> on <code>acme/api@main</code></td>
-          </tr>
-          <tr>
-            <td data-label="Source"><code>verdict</code></td>
-            <td data-label="Arrives as"><code>POST /v1/events</code> with the bearer token</td>
-            <td data-label="Example rule"><code>verdict.regressed</code> starts a one-factor twincast</td>
-          </tr>
-        </tbody>
-      </table>
-      <p class="section-note">Apply with <code>evoke rules apply -f evoke.yaml</code> (<code>--dry-run</code>, <code>--prune</code>), inspect with <code>evoke rules list --all</code>, and stop a rule with <code>evoke rules disable &lt;id&gt;</code>, which appends a disabled version and keeps the history.</p>
-      </div>
-    </section>
+    <div class="editorial">
+      <section class="intro" id="why-now" aria-labelledby="why-title">
+        <h2 id="why-title">Generating a second option is easy.<br>Knowing when to use it takes evidence.</h2>
+        <p>Evoke gives you a fair comparison and a record of what happened, so you can explain why a build is worth keeping.</p>
+      </section>
 
-    <section class="section" id="boundaries" aria-labelledby="boundaries-title">
-      <div class="wrap">
-      <h2 id="boundaries-title">What evoke owns<span class="ms-stop">.</span></h2>
-      <p class="section-lead">evoke keeps a narrow job. Everything else belongs to a sibling tool.</p>
-      <table class="owns">
-        <caption class="visually-hidden">Responsibilities evoke owns, and the neighbouring responsibilities it leaves to other Misty Step tools</caption>
-        <thead>
-          <tr><th scope="col">evoke owns</th><th scope="col">evoke never owns</th></tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td data-label="Owns">Running a command from an exact remote ref on a disposable VM</td>
-            <td data-label="Never owns">Deciding which agent works on what, and when <span class="owner">overmind</span></td>
-          </tr>
-          <tr>
-            <td data-label="Owns">The Record: runs, transcripts, artifacts, and events</td>
-            <td data-label="Never owns">Long-lived memory distilled from the Record <span class="owner">memory layer</span></td>
-          </tr>
-          <tr>
-            <td data-label="Owns">Hashing the skill files a run actually used</td>
-            <td data-label="Never owns">Writing, versioning, and publishing skills <span class="owner">spellbook</span></td>
-          </tr>
-          <tr>
-            <td data-label="Owns">Council and twincast shapes: who sits, on which commit, recorded</td>
-            <td data-label="Never owns">Judging which output is better <span class="owner">verdict</span></td>
-          </tr>
-          <tr>
-            <td data-label="Owns">Rules: versioned <code>evoke.yaml</code>, matching, and the dispatch queue</td>
-            <td data-label="Never owns">Claiming dispatches and scheduling the work <span class="owner">overmind</span></td>
-          </tr>
-          <tr>
-            <td data-label="Owns">Edge events: signed webhooks, cron ticks, cursors, and acks</td>
-            <td data-label="Never owns">Reflecting on the Record and proposing change <span class="owner">mirari</span></td>
-          </tr>
-        </tbody>
-      </table>
-      </div>
-    </section>
-
-    <section class="section" id="architecture" aria-labelledby="architecture-title">
-      <div class="wrap">
-      <h2 id="architecture-title">One path into the Record<span class="ms-stop">.</span></h2>
-      <ol class="flow">
-        <li>
-          <span class="flow-step">01</span>
-          <h3>Sources</h3>
-          <p>Workstations, Boat VMs, and desktops: run output, artifacts, and agent transcripts.</p>
-        </li>
-        <li>
-          <span class="flow-step">02</span>
-          <h3>Canonical scrubber</h3>
-          <p><code>src/scrub.mjs</code> redacts tokens, keys, PEM blocks, and credentials before anything is sent.</p>
-        </li>
-        <li>
-          <span class="flow-step">03</span>
-          <h3>Cloud Record</h3>
-          <p>D1 with an FTS5 index and content-addressed R2 blobs, behind one Cloudflare Worker.</p>
-        </li>
-        <li>
-          <span class="flow-step">04</span>
-          <h3>Query anywhere</h3>
-          <p><code>evoke sql</code> and <code>evoke events</code> work the same from any host or ephemeral VM.</p>
-        </li>
-      </ol>
-      </div>
-    </section>
-
-    <section class="section" id="walkthrough" aria-labelledby="walkthrough-title">
-      <div class="wrap">
-      <h2 id="walkthrough-title">Walkthrough<span class="ms-stop">.</span></h2>
-      <p class="section-lead">A recorded pass over the hero stage: the <code>evoke run</code> pipeline, <code>evoke sql</code> and <code>evoke twincast</code>, a simulated push from event to recorded run, and the theme button cycling Auto, Light, and Dark.</p>
-      <figure class="video">
-        <video controls playsinline muted preload="none" width="1440" height="900" poster="media/walkthrough.jpg">
-          <source src="media/walkthrough.mp4" type="video/mp4">
-          Your browser cannot play this video.
-        </video>
+      <figure class="two-paths">
+        <img src="media/two-paths.jpg" alt="" width="1536" height="851" loading="lazy" decoding="async">
+        <figcaption class="two-paths-copy">
+          <h2>Two paths, one origin.</h2>
+          <p>Same commit. One deliberate change.</p>
+          <svg viewBox="0 0 360 52" fill="none" aria-hidden="true">
+            <path d="M2 26h100m0 0c31 0 40-17 73-17h149M102 26c31 0 40 17 73 17h87" stroke="currentColor"/>
+            <circle cx="102" cy="26" r="3" fill="currentColor"/>
+            <circle cx="262" cy="43" r="3" fill="currentColor"/>
+            <circle cx="336" cy="9" r="8" stroke="currentColor"/>
+            <circle cx="336" cy="9" r="2" fill="currentColor"/>
+          </svg>
+        </figcaption>
       </figure>
-      </div>
-    </section>
+
+      <section class="editorial-section" id="how-it-works" aria-labelledby="how-title">
+        <p class="section-label">How it works</p>
+        <h2 id="how-title">Change one thing. Run both builds.</h2>
+        <div class="split">
+          <div class="section-copy">
+            <p>Start with a hypothesis and pick one factor to test. <code>evoke twincast</code> resolves your Git ref once and runs the same command in two isolated sandboxes.</p>
+            <p>Each sandbox records its own results. Compare the builds with your own criteria or send the outputs for blind review.</p>
+            <a class="text-link" href="https://github.com/misty-step/evoke#evoke-twincast" target="_blank" rel="noopener noreferrer">Read the CLI guide <span aria-hidden="true">↗</span></a>
+          </div>
+          <div class="terminal" role="region" aria-label="Example Evoke terminal">
+            <div class="terminal-header">
+              <span class="terminal-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="terminal-brand"><span class="companion" aria-hidden="true"></span> evoke</span>
+            </div>
+            <div class="terminal-tabs" role="tablist" aria-label="Example run">
+              <button type="button" role="tab" id="tab-command" aria-controls="panel-command" aria-selected="true">Command</button>
+              <button type="button" role="tab" id="tab-builds" aria-controls="panel-builds" aria-selected="false" tabindex="-1">Builds</button>
+              <button type="button" role="tab" id="tab-evidence" aria-controls="panel-evidence" aria-selected="false" tabindex="-1">Evidence</button>
+            </div>
+            <div class="terminal-panel" role="tabpanel" id="panel-command" aria-labelledby="tab-command" tabindex="0">
+              <pre><code><span class="terminal-accent">$ evoke twincast</span> \
+  --repo acme/example@v1.0 \
+  --hypothesis "A revised skill improves coverage" \
+  --vary skill --control tdd --treatment tdd-v2 \
+  --record -- npm test</code></pre>
+            </div>
+            <div class="terminal-panel" role="tabpanel" id="panel-builds" aria-labelledby="tab-builds" tabindex="0" hidden>
+              <pre><code><span class="terminal-accent">Commit 7326fa9</span>
+Control   · tdd    · 42 tests passed
+Treatment · tdd-v2 · 42 tests passed</code></pre>
+            </div>
+            <div class="terminal-panel" role="tabpanel" id="panel-evidence" aria-labelledby="tab-evidence" tabindex="0" hidden>
+              <pre><code><span class="terminal-accent">Comparison recorded</span>
+Control   · coverage 81%
+Treatment · coverage 88%
+Both run records saved</code></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="editorial-section" id="evidence" aria-labelledby="evidence-title">
+        <p class="section-label">Evidence</p>
+        <h2 id="evidence-title">Give your decision a record.</h2>
+        <div class="split">
+          <div class="section-copy">
+            <p>See what changed, how each build ran, and where the results differed. Save outputs and artifacts from both builds so the next reviewer can follow the decision.</p>
+            <a class="text-link" href="index.md">Read the technical overview <span aria-hidden="true">↗</span></a>
+          </div>
+          <figure class="run-record">
+            <figcaption><span class="companion" aria-hidden="true"></span> Example comparison</figcaption>
+            <dl>
+              <div><dt>Shared commit</dt><dd><code>7326fa9</code></dd></div>
+              <div><dt>Factor tested</dt><dd>Test-writing skill</dd></div>
+              <div><dt>Control coverage</dt><dd>81%</dd></div>
+              <div><dt>Treatment coverage</dt><dd>88% <span class="record-gain">+7 pp</span></dd></div>
+            </dl>
+          </figure>
+        </div>
+      </section>
+
+      <section class="editorial-section closing" id="try-evoke" aria-labelledby="try-title">
+        <div class="split">
+          <h2 id="try-title">Ready to test<br>a second path?</h2>
+          <div class="section-copy">
+            <p>Install Evoke with Node.js 22 or later, then set up your first comparison.</p>
+            <div class="install">
+              <code id="install-command">npm install -g github:misty-step/evoke</code>
+              <button type="button" class="copy-button" aria-label="Copy install command" title="Copy install command" hidden>
+                <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="9" rx="1"/><path d="M12 4H5a1 1 0 0 0-1 1v7"/></svg>
+              </button>
+            </div>
+            <p class="copy-status" role="status"></p>
+            <a class="button closing-cta" href="https://github.com/misty-step/evoke" target="_blank" rel="noopener noreferrer">Get started on GitHub <span aria-hidden="true">↗</span></a>
+          </div>
+        </div>
+      </section>
+    </div>
   </main>
 
-  <footer class="footer">
-    <div class="wrap footer-row">
-      <p>evoke v0.1 · MIT · <a href="https://mistystep.io/" target="_blank" rel="noopener noreferrer">Misty Step</a></p>
-      <p class="footer-links">
-        <a href="llms.txt">llms.txt</a>
-        <a href="index.md">index.md</a>
-        <a href="/healthz">healthz</a>
-        <a href="https://github.com/misty-step/evoke" target="_blank" rel="noopener noreferrer">Source</a>
-      </p>
+  <footer class="site-footer" id="site-footer">
+    <div class="footer-columns">
+      <p class="footer-tagline">Less talk.<br>More proof.</p>
+      <nav class="footer-nav" aria-label="Explore">
+        <h2>Explore</h2>
+        <ul>
+          <li><a href="#how-it-works">How it works</a></li>
+          <li><a href="#evidence">Evidence</a></li>
+          <li><a href="#try-evoke">Try Evoke</a></li>
+        </ul>
+      </nav>
+      <nav class="footer-nav" aria-label="Resources">
+        <h2>Resources</h2>
+        <ul>
+          <li><a href="https://github.com/misty-step/evoke" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a></li>
+          <li><a href="index.md">Markdown</a></li>
+          <li><a href="llms.txt">llms.txt</a></li>
+          <li><a href="/healthz">Service health</a></li>
+        </ul>
+      </nav>
+    </div>
+
+    <div class="footer-monument">
+      <span class="companion" aria-hidden="true"></span>
+      <span class="footer-wordmark">evoke</span>
+      <svg class="footer-streams" viewBox="0 0 440 250" fill="none" aria-hidden="true">
+        <path d="M0 125h65c99 0 134-87 254-87h120M65 125c99 0 134 87 254 87h120"/>
+        <path d="M65 125c107 0 148-65 254-65h120M65 125c107 0 148 65 254 65h120"/>
+        <path d="M65 125c114 0 163-43 254-43h120M65 125c114 0 163 43 254 43h120"/>
+        <circle cx="65" cy="125" r="3"/>
+      </svg>
+    </div>
+
+    <div class="footer-colophon">
+      <p>Built by <a href="https://mistystep.io/" target="_blank" rel="noopener noreferrer">Misty Step <span aria-hidden="true">↗</span></a></p>
+      <p>© Misty Step Inc. <span aria-hidden="true">·</span> MIT licensed</p>
     </div>
   </footer>
 </body>

@@ -10,7 +10,7 @@ npm install -g github:misty-step/evoke
 
 ## The pipeline
 
-Every recorded run takes the same five steps, which the site's hero stage plays for each verb and for a simulated `git push`:
+Every recorded run takes the same five steps:
 
 1. **Exact Git ref**: `owner/repo@ref` is resolved remotely with `git ls-remote`; annotated tags are peeled to a commit.
 2. **Disposable VM**: the command runs on a fresh Boat VM that is deleted only after the Record acknowledges.
@@ -96,4 +96,4 @@ Workstations / Boat VMs / desktops → canonical scrubber (`src/scrub.mjs`) → 
 
 - Source: https://github.com/misty-step/evoke
 - Machine-readable summary: [llms.txt](llms.txt)
-- Walkthrough video (1440×900, about 15 seconds): [media/walkthrough.mp4](media/walkthrough.mp4)
+- Original CLI walkthrough video (1440×900, about 15 seconds): [media/walkthrough.mp4](media/walkthrough.mp4)
