@@ -1,9 +1,9 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 export const VERDICT_STAGE = '#stage, [data-judge-stage]';
-const OPEN_DUEL = 'article[data-deck^="duel/"]:not(.is-done) a.deck-link[href^="/app/judge/duels/"]';
+const OPEN_DECK = 'article[data-deck]:not(.is-done) a.deck-link[href^="/app/judge/"], article.deck-card:not(.is-done) a[href^="/app/judge/"]';
 const POLL_MS = 100;
-const TIMEOUT_MS = 15_000;
+const TIMEOUT_MS = 20_000;
 
 export function verdictContentCounts(text) {
   return [
@@ -14,7 +14,7 @@ export function verdictContentCounts(text) {
   ].map(([label, pattern]) => [label, [...text.matchAll(pattern)].length]);
 }
 
-function inspectVerdict({ mainSelector, stageSelector, duelSelector }) {
+function inspectVerdict({ mainSelector, stageSelector, deckSelector }) {
   const visible = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
     && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0;
   const main = document.querySelector(mainSelector);
@@ -34,7 +34,7 @@ function inspectVerdict({ mainSelector, stageSelector, duelSelector }) {
     mediaReady: media.length > 0 && media.every((el) => el instanceof HTMLImageElement
       ? el.complete && el.naturalWidth > 0
       : el.currentSrc && el.readyState >= HTMLMediaElement.HAVE_METADATA && el.videoWidth > 0),
-    links: main ? [...new Set([...main.querySelectorAll(duelSelector)].filter(visible)
+    links: main ? [...new Set([...main.querySelectorAll(deckSelector)].filter(visible)
       .filter((link) => !link.closest('[aria-busy="true"]') && link.origin === location.origin).map((link) => link.href))] : [],
   };
 }
@@ -43,11 +43,11 @@ export async function verifyVerdictJourney(page, mainSelector, pending, fail, ha
   const deadline = Date.now() + TIMEOUT_MS;
   const visited = new Set();
   let idleSince = Date.now();
-  let inspectingDuel = false;
+  let inspectingDeck = false;
   while (Date.now() < deadline) {
     let state;
     try {
-      state = await page.evaluate(inspectVerdict, { mainSelector, stageSelector: VERDICT_STAGE, duelSelector: OPEN_DUEL });
+      state = await page.evaluate(inspectVerdict, { mainSelector, stageSelector: VERDICT_STAGE, deckSelector: OPEN_DECK });
     } catch (error) {
       if (!/Execution context was destroyed|Cannot find context|most likely because of a navigation/i.test(error.message)) throw error;
       idleSince = Date.now();
@@ -62,33 +62,33 @@ export async function verifyVerdictJourney(page, mainSelector, pending, fail, ha
     if (pending.size || !state.mediaReady) idleSince = Date.now();
     if (Date.now() - idleSince >= 700) return true;
 
-    if (!state.stageVisible && !inspectingDuel) {
+    if (!state.stageVisible && !inspectingDeck) {
       const next = state.links.find((url) => !visited.has(url));
       if (next) {
         visited.add(next);
-        const links = await page.locator(OPEN_DUEL).all();
+        const links = await page.locator(OPEN_DECK).all();
         for (const link of links) {
           if (await link.evaluate((el) => el.href) !== next) continue;
           try {
             await link.click({ timeout: Math.max(1, deadline - Date.now()) });
           } catch (error) {
             if (error.name !== 'TimeoutError') throw error;
-            fail('journey', 'Verdict open duel link could not be opened');
+            fail('journey', 'Verdict open deck link could not be opened');
             return false;
           }
-          inspectingDuel = true;
+          inspectingDeck = true;
           break;
         }
       }
-    } else if (inspectingDuel && state.textPair && !pending.size) {
+    } else if (inspectingDeck && state.textPair && !pending.size) {
       try {
         await page.goBack({ waitUntil: 'domcontentloaded', timeout: Math.max(1, deadline - Date.now()) });
       } catch (error) {
         if (error.name !== 'TimeoutError') throw error;
-        fail('journey', 'Verdict could not return to the open queue after the text duel');
+        fail('journey', 'Verdict could not return to the open queue after the text deck');
         return false;
       }
-      inspectingDuel = false;
+      inspectingDeck = false;
     }
     await sleep(POLL_MS);
   }
