@@ -9,6 +9,9 @@ import { parseCouncilArgs, runCouncil } from './council.mjs';
 import { UsageError } from './errors.mjs';
 import { parseTwincastArgs, runTwincast } from './duel.mjs';
 import { parseSyncArgs, runSync } from './sync.mjs';
+import { importExitCode, parseImportArgs, runImport } from './import.mjs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { sha256Hex } from './hash.mjs';
 import { RULE_SOURCES, RulesError, parseRulesDocument, ruleFromFlags } from './rules.mjs';
@@ -44,7 +47,11 @@ Usage:
   evoke rules apply -f <evoke.yaml> [--prune] [--dry-run] [--json]
   evoke rules disable <rule_id> [--json]
   evoke rules validate -f <evoke.yaml> [--json]
-  evoke sync <server|desktop> [--once] [--dir <path>] [--harness <name>]
+  evoke sync <server|desktop> [--once] [--interval <sec>] [--dir <path>] [--harness <name>]
+  evoke sync --install-mac [--dry-run | --uninstall]
+      install a launchd LaunchAgent running \`evoke sync desktop --interval 60\` (macOS)
+  evoke import <path> --source <name> [--tag <tag>]... [--dry-run] [--json]
+      archive .md/.txt/.json/.jsonl files (scrubbed, idempotent) into the Record
   evoke outbox [--flush] [--json]
 
 Configuration comes from the environment or ~/.config/evoke/evoke.env:
@@ -250,6 +257,19 @@ function runProfiles(argv, env, io) {
   return 0;
 }
 
+export const MAC_SYNC_SCRIPT = fileURLToPath(new URL('../scripts/install-mac-sync.sh', import.meta.url));
+
+function installMacSync(args, env, io) {
+  for (const a of args) {
+    if (!['--dry-run', '--uninstall', '--print'].includes(a)) throw new UsageError(`unknown flag for evoke sync --install-mac: ${a}`);
+  }
+  const res = spawnSync('bash', [MAC_SYNC_SCRIPT, ...args], { env, encoding: 'utf8', stdio: ['inherit', 'pipe', 'pipe'] });
+  if (res.error) throw res.error;
+  if (res.stdout) io.out(res.stdout);
+  if (res.stderr) io.err(res.stderr);
+  return res.status ?? 1;
+}
+
 /** Run the CLI; returns the process exit code. */
 export async function main(argv, { env = process.env, io = stdio } = {}) {
   const [verb, ...rest] = argv;
@@ -333,8 +353,15 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
         return await runRules(cfg, opts, io);
       }
       case 'sync': {
+        if (rest.includes('--install-mac')) return installMacSync(rest.filter((a) => a !== '--install-mac'), env, io);
         const opts = parseSyncArgs(rest);
         return await runSync(cfg, opts, io);
+      }
+      case 'import': {
+        const opts = parseImportArgs(rest);
+        const summary = await runImport(cfg, opts);
+        emitJson(io, summary);
+        return importExitCode(summary);
       }
       case 'outbox': {
         const flush = rest.includes('--flush');

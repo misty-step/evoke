@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { newId, sha256Hex } from './hash.mjs';
 import { resolveRemoteRef } from './git.mjs';
-import { commandString, executeRun, prepareRunInputs } from './run.mjs';
+import { commandString, executeRun, prepareRunInputs, readPromptFile } from './run.mjs';
 import { request } from './api.mjs';
 import { enqueue, flushOutbox } from './outbox.mjs';
 import { postVerdictDuel, verdictPayload } from './verdict.mjs';
@@ -99,6 +99,35 @@ export function validateDuel({ vary, a, b }) {
   return checkDifference(vary, a, b);
 }
 
+const PROMPT_FILE_EXT = /\.(?:md|markdown|txt)$/i;
+
+/**
+ * Resolve a prompt factor that names a file. `@path` always reads the file
+ * (and fails closed if it is missing or empty); a bare value is read only
+ * when it ends in .md/.markdown/.txt and an existing regular file has that
+ * path. Anything else stays a literal inline prompt.
+ */
+export function resolvePromptValue(value, label) {
+  if (typeof value !== 'string' || !value) return { prompt: value ?? null, file: null };
+  let file = null;
+  if (value.startsWith('@')) {
+    file = value.slice(1).trim();
+    if (!file) throw new UsageError(`--${label}: "@" needs a file path`);
+  } else if (PROMPT_FILE_EXT.test(value) && !/\n/.test(value)) {
+    try {
+      if (statSync(value).isFile()) file = value;
+    } catch {
+      file = null;
+    }
+  }
+  if (!file) return { prompt: value, file: null };
+  try {
+    return { prompt: readPromptFile(file), file };
+  } catch (err) {
+    throw new UsageError(`--${label}: ${err.message}`);
+  }
+}
+
 const ARM_FLAGS = new Map([['--a', 'control'], ['--control', 'control'], ['--b', 'treatment'], ['--treatment', 'treatment']]);
 const SHARED_FLAGS = new Map([
   ['--skill', 'skill'], ['--skills', 'skill'], ['--mcp', 'mcp'],
@@ -162,9 +191,21 @@ export function parseTwincastArgs(argv) {
   for (const [key, item] of raw) {
     if (SHARED_FLAGS.has(item.flag)) shared[key] = normalizeFactor(key, item.value, item.flag.slice(2));
   }
+  if (shared.prompt) {
+    const flag = raw.get('prompt').flag;
+    ({ prompt: shared.prompt, file: opts.sharedPromptFile } = resolvePromptValue(shared.prompt, flag.slice(2)));
+  }
+  opts.promptFiles = {};
   for (const role of ROLES) {
     const { flag, value } = raw.get(role);
     const spec = parseSpec(value, flag.slice(2), opts.variedFactor);
+    if (spec.prompt) {
+      const resolved = resolvePromptValue(spec.prompt, flag.slice(2));
+      spec.prompt = resolved.prompt;
+      if (resolved.file) opts.promptFiles[role] = resolved.file;
+    } else if (opts.sharedPromptFile && !Object.hasOwn(spec, 'prompt')) {
+      opts.promptFiles[role] = opts.sharedPromptFile;
+    }
     opts[role] = { ...shared, ...spec };
     if (!opts[role].cmd) throw new UsageError(`--${role}: supply a command after -- or set cmd in the arm spec`);
     opts.commands[role] = spec.cmd ? [spec.cmd] : cmd;
@@ -257,6 +298,7 @@ export async function runTwincast(cfg, opts, io, env = process.env) {
       result: {
         dry_run: true, ...summary,
         ...(resolveError ? { resolve_error: resolveError } : {}),
+        ...(Object.keys(opts.promptFiles ?? {}).length ? { prompt_files: opts.promptFiles } : {}),
         arms: opts.legacy ? { a: legacySpec(arms.control), b: legacySpec(arms.treatment) } : arms,
         steps: [
           'Resolve one base SHA and run both arms in parallel in separate Boat VMs.',
