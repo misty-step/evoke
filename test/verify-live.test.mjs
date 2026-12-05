@@ -45,6 +45,39 @@ test('authenticated routing removes HTTP/2 pseudo-headers before fetching', asyn
   assert.equal(fetched.maxRedirects, 0);
 });
 
+test('authenticated routing sends Access headers only to scoped API media and allowed request types', async () => {
+  const url = 'https://overmind.example/app';
+  const auth = { 'cf-access-client-id': CLIENT_ID, 'cf-access-client-secret': CLIENT_SECRET };
+  const surface = { url, auth: 'cloudflare-access', accessScopedPaths: ['/app', '/api/'] };
+  let handler;
+  await installRouting({ route: async (_pattern, routeHandler) => { handler = routeHandler; } },
+    surface, auth, (_kind, message) => assert.fail(message));
+
+  for (const [path, resourceType, expected] of [
+    ['/api/cockpit/media/foo/bar.png', 'image', auth],
+    ['/api/cockpit/media/foo/bar.mp4', 'media', auth],
+    ['/app-kit.js', 'script', undefined],
+    ['/media/landing/hero.webp', 'image', undefined],
+    ['/api/not-a-script.js', 'script', undefined],
+  ]) {
+    let sent;
+    await handler({
+      request: () => ({
+        url: () => new URL(path, url).href,
+        resourceType: () => resourceType,
+        allHeaders: async () => ({}),
+      }),
+      continue: async () => {},
+      fetch: async ({ headers }) => {
+        sent = headers;
+        return { dispose: async () => {} };
+      },
+      fulfill: async () => {},
+    });
+    assert.deepEqual(sent, expected, path);
+  }
+});
+
 test('landmark inspection ignores deferred off-screen lazy images and flags broken images', () => {
   const image = (src, loading, top, complete) => ({
     src, loading, complete, naturalWidth: 0,

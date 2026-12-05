@@ -109,8 +109,11 @@ function accessLogin(url, base) {
 function scopedHeaders(surface, headers, url, resourceType) {
   if (!headers || surface.auth !== 'cloudflare-access') return undefined;
   const { pathname, origin } = new URL(url);
-  if (origin !== new URL(surface.url).origin || ASSET_PATH.test(pathname)) return undefined;
-  if (resourceType !== 'document' && !(['xhr', 'fetch'].includes(resourceType) && API_PATH.test(pathname))) return undefined;
+  if (origin !== new URL(surface.url).origin) return undefined;
+  const isApi = pathname.startsWith('/api/');
+  const isApiMedia = isApi && ['image', 'media'].includes(resourceType);
+  if (!isApiMedia && ASSET_PATH.test(pathname)) return undefined;
+  if (resourceType !== 'document' && !isApiMedia && !(isApi && ['xhr', 'fetch'].includes(resourceType))) return undefined;
   return surface.accessScopedPaths.some((path) => path === pathname || (path !== '/' && path.endsWith('/') && pathname.startsWith(path)))
     ? headers : undefined;
 }
