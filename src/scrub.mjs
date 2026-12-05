@@ -71,6 +71,7 @@ const RULES = [
   { kind: 'github_token', re: /\bgh[pousr]_[A-Za-z0-9]{20,255}\b/g },
   { kind: 'github_token', re: /\bgithub_pat_[A-Za-z0-9_]{22,255}\b/g },
   { kind: 'anthropic_key', re: /\bsk-ant-[A-Za-z0-9_\-]{20,}/g },
+  { kind: 'tryjuice_key', re: /\bms_live_[A-Za-z0-9_\-]{16,}/g },
   { kind: 'stripe_key', re: /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g },
   { kind: 'openai_key', re: /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_\-]{20,}/g },
   { kind: 'slack_token', re: /\bxox[baprs]-[A-Za-z0-9\-]{10,}/g },
@@ -144,7 +145,7 @@ const SENSITIVE_KEY_RE =
  * values stored under sensitive keys are redacted whole.
  * @returns {{ value: any, redactions: number }}
  */
-export function scrubValue(value) {
+export function scrubValue(value, redact = scrub) {
   let redactions = 0;
   const walk = (v, key) => {
     if (typeof v === 'string') {
@@ -152,7 +153,7 @@ export function scrubValue(value) {
         redactions += 1;
         return '[REDACTED:env_secret]';
       }
-      const r = scrub(v);
+      const r = redact(v);
       redactions += r.redactions;
       return r.text;
     }

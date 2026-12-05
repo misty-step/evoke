@@ -9,10 +9,11 @@
 //      is deleted; if the edge is unreachable the record lands in the durable
 //      local outbox instead. The VM is always torn down in `finally`.
 
+import { parseRunCost, RUN_COST_FLAGS } from './cost.mjs';
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, relative, resolve as resolvePath, extname } from 'node:path';
-import { scrub, isTextLike } from './scrub.mjs';
+import { scrubValue, scrub, isTextLike } from './scrub.mjs';
 import { sha256Hex, newId } from './hash.mjs';
 import { request } from './api.mjs';
 import { enqueue, flushOutbox } from './outbox.mjs';
@@ -336,6 +337,7 @@ export function parseRunArgs(argv) {
     else if (a === '--ttl') opts.ttl = Number(val());
     else if (a === '--dry-run') opts.dryRun = true;
     else if (a === '--json') opts.json = true;
+    else if (RUN_COST_FLAGS.has(a)) (opts.cost ??= {})[RUN_COST_FLAGS.get(a)] = parseRunCost(a, val());
     else if (a.startsWith('-')) throw new Error(`unknown flag for evoke run: ${a}`);
     else if (!opts.spec) opts.spec = a;
     else throw new Error(`unexpected argument: ${a} (put the command after --)`);
@@ -455,6 +457,7 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
   }
 
   const baseRecord = {
+    ...scrubValue(opts.cost, redact).value,
     run_id: runId,
     kind: opts.kind || 'run',
     repo,

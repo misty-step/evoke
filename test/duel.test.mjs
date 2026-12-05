@@ -242,7 +242,8 @@ test('twincast resolves a peeled base once, runs both arms concurrently and regi
     'printf "Provenance: %s %s\\n" "$EVOKE_BASE_SHA" "$EVOKE_PROMPT_FILE"',
   ].join('\n');
   const r = await runCli(['twincast', '--repo', REPO, '--hypothesis', hypothesis, '--json', '--vary', 'prompt', '--control', 'brief', '--treatment', 'expanded',
-    '--judge', 'verdict:frontier', '--record', '--ttl', '120', '--', command], env);
+    '--judge', 'verdict:frontier', '--record', '--ttl', '120', '--cost-usd=0.25', '--credits-used', '2',
+    '--cost-source', 'test-seat', '--cost-detail', '{"images_generated":2}', '--', command], env);
   assert.equal(r.code, 0, r.stderr || r.stdout);
   const { duel_id: id, blind_commitment: commitment } = r.json;
   assert.match(id, /^duel_/);
@@ -254,6 +255,8 @@ test('twincast resolves a peeled base once, runs both arms concurrently and regi
   assert.deepEqual(rows.map((row) => row.meta.arm).sort(), ['control', 'treatment']);
   assert.equal(new Set(rows.map(({ meta }) => meta.sandbox)).size, 2);
   for (const row of rows) {
+    assert.deepEqual([row.cost_usd, row.credits_used, row.cost_source, JSON.parse(row.cost_detail_json)],
+      [0.25, 2, 'test-seat', { images_generated: 2 }]);
     assert.equal(row.base_sha, remote.commits.main1);
     assert.equal(row.head_sha, row.base_sha);
     assert.equal(row.duel_id, id);

@@ -204,7 +204,33 @@ evoke sql "SELECT d.rule_id, d.rule_version, e.source, e.event_type, d.status
            FROM rule_dispatches d JOIN events e ON e.seq = d.event_seq ORDER BY d.event_seq DESC LIMIT 10"
 ```
 
-### `evoke sync`
+## Cost and usage
+
+Use `--cost-usd`, `--credits-used`, `--cost-source`, and `--cost-detail '{"images_generated":2}'` to attach optional telemetry to `evoke run`. On `evoke twincast`, the values apply **to each arm**. Use `evoke cost log` for independent or differently priced arm usage.
+
+```bash
+evoke cost log --provider example --model text-v1 --cost-usd 0.42 --credits-used 3 \
+  --generation-id sample-123 --repo misty-step/evoke --prompt-tokens 1800 --completion-tokens 230 --images 1
+evoke cost summary --days 30 --daily-cap 10 --json
+evoke cost sync-juice --daily-cap 10 --json
+```
+
+The Record upserts costs by provider and generation ID. A run with a USD total supplies the USD for its linked events while their usage still contributes to the rollups. Unlinked events and events for unpriced runs contribute their own amounts. UTC windows include the current calendar day. Summary and sync exit 1 if today's Record total exceeds the cap.
+
+Juice sync uses `JUICE_API_KEY` to list the latest 50 generations with one read-only GET. It records estimates for completed jobs, carrying their usage, completion time, and rate card into the Record. The sync reports page estimates alongside Record totals and indicates if older pages exist. Set `EVOKE_JUICE_PROMPT_USD_PER_MILLION` (default 10), `EVOKE_JUICE_COMPLETION_USD_PER_MILLION` (50), and `EVOKE_JUICE_IMAGE_USD_EACH` (0.20) to fit your budget. These planning rates are applied to the [usage counts returned by Juice](https://tryjuice.ai/platform/docs/generations). A subsequently reported actual cost takes precedence over an estimate.
+
+## Foundations audit
+
+```bash
+evoke foundations audit --record --json
+evoke foundations audit --repos misty-step/evoke,misty-step/overmind
+```
+
+The audit uses `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token` to read repository HEADs in a single GitHub GraphQL request. Each cell has the same status, reason, and receipt link semantics as Overmind's Matrix. The snapshot also includes lockfile, gallery manifest, and `llms.txt` presence. Exit 0 means GitHub returned a usable audit. `FAIL`, `STALE`, and `UNWIRED` cells can be part of a successful audit.
+
+With `--record`, the audit writes a durable snapshot. Consumers with the Record bearer token can read `GET /v1/foundations/latest`. `examples/evoke.yaml` includes `foundations-compliance` for Misty Step pushes to `main` and `master` and `foundations-compliance-daily` for the Worker's 08:30 UTC clock event. Apply the rules and point the dispatch scheduler at a runner with `evoke` on `PATH`, GitHub credentials, and `EVOKE_API_TOKEN`.
+
+## `evoke sync`
 
 `evoke sync server` ships `~/.claude/projects` and `~/.codex/sessions`. `evoke sync desktop` also ships `~/.gemini/antigravity` (agy). `--dir <path> --harness <name>` points at any folder of `.jsonl` files. Each pass works like this:
 
@@ -268,13 +294,17 @@ evoke sql "SELECT ref_id FROM record_fts WHERE record_fts MATCH 'sqlite' AND kin
 
 | Route | Auth | |
 | --- | --- | --- |
-| `GET /healthz` | public | `{ status, service, environment, release, d1 }` |
+| `GET /healthz`, `GET /api/health` | public | `{ status, service, environment, release, d1 }` |
 | `POST /v1/runs`, `GET /v1/runs`, `GET /v1/runs/:id` | Bearer | Scrubbed, immutable, idempotent by `run_id` |
 | `POST /v1/blobs`, `GET /v1/blobs/:sha256` | Bearer | Content-addressed R2; text is scrubbed before hashing |
 | `POST /v1/transcripts` | Bearer | Scrubbed, idempotent by `transcript_id` |
 | `POST /v1/sql` | Bearer | Read-only guard (shared with the CLI); single statement; returns `{ columns, rows, row_count }` |
 | `GET /v1/events`, `POST /v1/events`, `POST /v1/events/:id/ack` | Bearer | Cursor pagination (`since`, `type`, `limit`, `pending`). `POST` takes an optional `source` (e.g. `mirari`, `verdict`); webhook and clock sources are reserved |
 | `GET /v1/rules` (`?history=1`, `source`, `rule_id`, `status`), `POST /v1/rules`, `POST /v1/rules/apply`, `POST /v1/rules/:id/disable` | Bearer | Append-only rule versions; `apply` takes `{ schema, rules, prune, dry_run, yaml_sha256 }` |
+| `POST /v1/costs` | Bearer | Record or upsert a provider cost event |
+| `GET /v1/costs/summary` (`days`, `daily_cap_usd`) | Bearer | UTC spend totals, breakdowns, recent rows and cap status |
+| `POST /v1/foundations/audits` | Bearer | Store a structured Foundations audit |
+| `GET /v1/foundations/latest` | Bearer | Latest audit snapshot, ordered by audit time |
 | `GET /v1/dispatches` (`status`, `rule_id`, `since`, `limit`) | Bearer | Queued `Event → Rule → Run` dispatches, joined with their event and rule action |
 | `POST /v1/webhooks/github` | HMAC `X-Hub-Signature-256` | source `git` |
 | `POST /v1/webhooks/sentry` | HMAC `Sentry-Hook-Signature` | source `sentry` |
@@ -283,7 +313,7 @@ evoke sql "SELECT ref_id FROM record_fts WHERE record_fts MATCH 'sqlite' AND kin
 
 The bearer token and HMAC signatures are compared in constant time. A missing server secret fails closed with 503. Every other GET is served from `site/` with a strict CSP, `nosniff`, `X-Frame-Options: DENY`, and `strict-origin-when-cross-origin`.
 
-Schema: [`worker/migrations/0001_init.sql`](worker/migrations/0001_init.sql) and [`0002_rules.sql`](worker/migrations/0002_rules.sql). The tables are `runs`, `events`, `transcripts`, `artifacts`, `rule_versions` (append-only), and `rule_dispatches`, plus a `record_fts` FTS5 index (porter, unicode61) that triggers keep in sync on every insert.
+The [D1 migrations](worker/migrations) cover runs, artifacts, transcripts, events, rules, costs, and Foundations audits. The `record_fts` FTS5 index is maintained by insert triggers. Set `SENTRY_DSN` as an optional Worker secret to send unhandled HTTP 500 errors to Sentry. `npm run deploy` sets the health release from the current Git commit.
 
 ```sh
 npm install

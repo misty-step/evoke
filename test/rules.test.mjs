@@ -40,10 +40,13 @@ test('examples/evoke.yaml parses, validates, and covers all six sources', () => 
   assert.deepEqual(byId['web-pr-checks'].filter, { action: ['opened', 'synchronize'] });
   assert.equal(byId['verdict-regression-duel'].action.kind, 'twincast');
   assert.equal(byId['verdict-regression-duel'].action.b, 'cmd=npm test,skills=tdd-v2');
-  for (const r of parsed.rules) {
-    assert.match(r.repo ?? 'acme/x', /^acme\//, 'examples only use acme/* placeholders');
-    if (r.action.target) assert.match(r.action.target, /^acme\//);
-  }
+  const push = byId['foundations-compliance'];
+  const daily = byId['foundations-compliance-daily'];
+  assert.equal(push.action.cmd, 'evoke foundations audit --record --json');
+  assert.deepEqual(daily.action, push.action);
+  assert.ok(matchRule(push, { source: 'git', event_type: 'push', repo: 'misty-step/evoke', payload: { ref: 'refs/heads/master', deleted: false } }));
+  assert.ok(matchRule(daily, { source: 'clock', event_type: 'clock.daily_reflect', payload: {} }));
+  assert.ok(!matchRule(push, { source: 'git', event_type: 'push', repo: 'acme/example', payload: { ref: 'refs/heads/master', deleted: false } }));
 });
 
 test('JSON documents are accepted and equal to their YAML form', () => {
@@ -200,12 +203,12 @@ test('evoke rules apply examples/evoke.yaml is idempotent and --prune disables o
     const examplePath = file('example.yaml', EXAMPLE);
     const first = await runCli(['rules', 'apply', '-f', examplePath], env);
     assert.equal(first.code, 0, first.stderr);
-    assert.match(first.stdout, /appended 7 version\(s\): 7 create/);
+    assert.match(first.stdout, /appended 9 version\(s\): 9 create/);
     const second = await runCli(['rules', 'apply', '-f', examplePath, '--json'], env);
-    assert.deepEqual([second.json.appended, second.json.summary.unchanged], [0, 7]);
+    assert.deepEqual([second.json.appended, second.json.summary.unchanged], [0, 9]);
 
     const bySource = await runCli(['rules', 'list', '--source', 'git', '--json'], env);
-    assert.deepEqual(bySource.json.rules.map((r) => r.id), ['api-tests-on-main', 'web-pr-checks']);
+    assert.deepEqual(bySource.json.rules.map((r) => r.id), ['api-tests-on-main', 'foundations-compliance', 'web-pr-checks']);
 
     const subset = file('subset.yaml', doc([
       '  - id: api-tests-on-main',
@@ -223,13 +226,13 @@ test('evoke rules apply examples/evoke.yaml is idempotent and --prune disables o
     const noPrune = await runCli(['rules', 'apply', '-f', subset, '--json'], env);
     assert.equal(noPrune.json.appended, 0, 'omitted rules are left alone without --prune');
     const pruneDry = await runCli(['rules', 'apply', '-f', subset, '--prune', '--dry-run', '--json'], env);
-    assert.equal(pruneDry.json.summary.prune, 6);
+    assert.equal(pruneDry.json.summary.prune, 8);
     const pruned = await runCli(['rules', 'apply', '-f', subset, '--prune', '--json'], env);
-    assert.deepEqual([pruned.json.appended, pruned.json.summary.prune, pruned.json.summary.unchanged], [6, 6, 1]);
+    assert.deepEqual([pruned.json.appended, pruned.json.summary.prune, pruned.json.summary.unchanged], [8, 8, 1]);
     const effective = (await runCli(['rules', 'list', '--json'], env)).json.rules;
     assert.deepEqual(effective.filter((r) => r.status === 'active').map((r) => r.id), ['api-tests-on-main']);
     assert.ok(effective.filter((r) => r.status === 'disabled').every((r) => r.version === 2));
-    assert.equal(edge.env.DB.query('SELECT count(*) AS n FROM rule_versions')[0].n, 13, '7 created + 6 disabled, nothing deleted');
+    assert.equal(edge.env.DB.query('SELECT count(*) AS n FROM rule_versions')[0].n, 17, '9 created + 8 disabled, nothing deleted');
     const prunedAgain = await runCli(['rules', 'apply', '-f', subset, '--prune', '--json'], env);
     assert.equal(prunedAgain.json.appended, 0);
   } finally {
@@ -324,6 +327,9 @@ test('Event -> Rule -> Run: every source queues dispatches for matching active r
   const redelivered = await hook(env, 'github', { ref: 'refs/heads/main', repository: { full_name: 'acme/api' } }, { 'x-github-event': 'push', 'x-github-delivery': 'p-1' });
   assert.deepEqual([redelivered.duplicate, fired(redelivered)], [true, []], 'a redelivery never dispatches twice');
 
+  const foundationsPush = await hook(env, 'github', { ref: 'refs/heads/master', deleted: false, repository: { full_name: 'misty-step/evoke' } }, { 'x-github-event': 'push', 'x-github-delivery': 'foundations-1' });
+  assert.deepEqual(fired(foundationsPush), ['foundations-compliance']);
+
   // sentry
   const err = await hook(env, 'sentry', { action: 'created', data: { issue: { id: '9', level: 'error' } } }, { 'sentry-hook-resource': 'issue', 'request-id': 's-1' });
   assert.deepEqual([err.source, ...fired(err)], ['sentry', 'sentry-new-issue-repro']);
@@ -339,7 +345,7 @@ test('Event -> Rule -> Run: every source queues dispatches for matching active r
   await worker.scheduled({ cron: '30 8 * * *', scheduledTime: Date.UTC(2026, 11, 4, 8, 30) }, env, { waitUntil: (p) => waits.push(p) });
   await worker.scheduled({ cron: '0 */6 * * *', scheduledTime: Date.UTC(2026, 11, 4, 12) }, env, { waitUntil: (p) => waits.push(p) });
   const [daily, canary] = await Promise.all(waits);
-  assert.deepEqual(fired(daily), ['nightly-dependency-audit']);
+  assert.deepEqual(fired(daily), ['foundations-compliance-daily', 'nightly-dependency-audit']);
   assert.deepEqual(fired(canary), []);
 
   // mirari and verdict (authenticated POST /v1/events)
@@ -359,10 +365,10 @@ test('Event -> Rule -> Run: every source queues dispatches for matching active r
   assert.deepEqual(all.dispatches.map((d) => [d.source, d.rule_id]), [
     ['git', 'api-tests-on-main'], ['git', 'audit-everything-acme-api'],
     ['git', 'audit-everything-acme-api'],
-    ['git', 'web-pr-checks'],
+    ['git', 'web-pr-checks'], ['git', 'foundations-compliance'],
     ['sentry', 'sentry-new-issue-repro'],
     ['feedback', 'feedback-triage'],
-    ['clock', 'nightly-dependency-audit'],
+    ['clock', 'foundations-compliance-daily'], ['clock', 'nightly-dependency-audit'],
     ['mirari', 'proposal-council'],
     ['verdict', 'audit-everything-acme-api'], ['verdict', 'verdict-regression-duel'],
   ]);
@@ -425,10 +431,10 @@ test('evoke sql reads rule_versions and rule_dispatches (and still refuses write
 
     const latest = await runCli(['sql', `SELECT count(*) AS active FROM rule_versions rv
       WHERE version = (SELECT max(version) FROM rule_versions WHERE rule_id = rv.rule_id) AND status = 'active'`, '--json'], env);
-    assert.deepEqual(latest.json.rows, [[6]]);
+    assert.deepEqual(latest.json.rows, [[8]]);
 
     const fts = await runCli(['sql', "SELECT ref_id FROM record_fts WHERE kind = 'rule' AND record_fts MATCH 'audit' ORDER BY ref_id", '--json'], env);
-    assert.deepEqual(fts.json.rows, [['nightly-dependency-audit@v1']]);
+    assert.deepEqual(fts.json.rows, [['foundations-compliance-daily@v1'], ['foundations-compliance@v1'], ['nightly-dependency-audit@v1']]);
 
     const table = await runCli(['sql', 'SELECT rule_id, status FROM rule_dispatches ORDER BY rule_id'], env);
     assert.match(table.stdout, /proposal-council\s+queued/);
@@ -438,7 +444,7 @@ test('evoke sql reads rule_versions and rule_dispatches (and still refuses write
       const r = await runCli(['sql', sql, '--json'], env);
       assert.equal(r.code, 2, sql);
     }
-    assert.equal(edge.env.DB.query('SELECT count(*) AS n FROM rule_versions')[0].n, 8);
+    assert.equal(edge.env.DB.query('SELECT count(*) AS n FROM rule_versions')[0].n, 10);
   } finally {
     await edge.close();
   }

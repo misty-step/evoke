@@ -40,6 +40,15 @@ test('GET /healthz is public and reports D1', async () => {
   assert.equal((await body(bad)).d1, 'error');
 });
 
+test('GET /api/health matches /healthz and is public', async () => {
+  const env = makeEnv();
+  const alias = await call(env, 'GET', '/api/health', { token: null });
+  assert.equal(alias.status, 200);
+  assert.deepEqual(await body(alias), await body(await call(env, 'GET', '/healthz', { token: null })));
+  assert.equal((await call(env, 'HEAD', '/api/health', { token: null })).status, 200);
+  assert.equal((await call(env, 'POST', '/api/health', { token: null })).status, 405);
+});
+
 test('API routes require the bearer token (constant-time compare)', async () => {
   const env = makeEnv();
   for (const [method, path] of [['POST', '/v1/runs'], ['GET', '/v1/runs'], ['POST', '/v1/sql'], ['GET', '/v1/events'], ['POST', '/v1/events'], ['POST', '/v1/blobs'], ['POST', '/v1/transcripts'], ['POST', '/v1/events/1/ack'],
