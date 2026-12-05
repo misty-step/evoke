@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-line macOS log shipper for evoke.
 #
-#   curl -fsSL https://raw.githubusercontent.com/misty-step/evoke/main/scripts/install-mac-sync.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/misty-step/evoke/master/scripts/install-mac-sync.sh | bash
 #
 # Installs (idempotently) a user LaunchAgent that keeps
 # `evoke sync desktop --interval 60` running, shipping local claude / codex /

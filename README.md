@@ -216,7 +216,7 @@ evoke sql "SELECT d.rule_id, d.rule_version, e.source, e.event_type, d.status
 #### One-line macOS log shipper
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/misty-step/evoke/main/scripts/install-mac-sync.sh | bash
+curl -fsSL https://raw.githubusercontent.com/misty-step/evoke/master/scripts/install-mac-sync.sh | bash
 ```
 
 [`scripts/install-mac-sync.sh`](scripts/install-mac-sync.sh) (also available as `evoke sync --install-mac`) is idempotent. Run it again to repair or restart the agent. It:
