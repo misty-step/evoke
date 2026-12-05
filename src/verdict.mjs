@@ -28,6 +28,7 @@ export async function verdictPayload(summary, results) {
     const factors = {};
     for (const [key, value] of Object.entries(arm.factors)) {
       if (key === 'cmd' && summary.varied_factor !== key) continue;
+      if (value == null || value.length === 0) continue;
       const label = typeof value === 'string' ? value : JSON.stringify(value);
       factors[key] = label.length <= 120 ? label : `sha256:${await sha256Hex(label)}`;
     }
@@ -68,7 +69,7 @@ export async function postVerdictDuel(cfg, payload) {
     });
   }
   if (!res.ack || typeof res.data?.id !== 'string' || !/^[\w-]{1,128}$/.test(res.data.id)) {
-    throw new ApiError('Verdict did not acknowledge the duel');
+    throw new ApiError('Verdict did not acknowledge the twincast');
   }
   return res;
 }

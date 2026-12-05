@@ -16,7 +16,7 @@
 export const SCHEMA = 'evoke.rules/v1';
 export const SOURCES = Object.freeze(['git', 'mirari', 'sentry', 'feedback', 'clock', 'verdict']);
 export const RULE_SOURCES = Object.freeze([...SOURCES, '*']);
-export const ACTION_KINDS = Object.freeze(['run', 'council', 'duel']);
+export const ACTION_KINDS = Object.freeze(['run', 'council', 'twincast', 'duel']);
 export const STATUSES = Object.freeze(['active', 'disabled']);
 /** Event sources only the Worker itself may assign (signed webhooks and cron). */
 export const RESERVED_SOURCES = Object.freeze(['git', 'sentry', 'feedback', 'clock', 'github', 'scry', 'schedule']);
@@ -321,10 +321,10 @@ function validateAction(raw, where) {
   } else if (kind === 'council') {
     if (!a.preset && !a.question) throw new RulesError(`${where}.action needs a preset or a question for kind council`);
     for (const k of ['target', 'cmd', 'vary', 'a', 'b']) if (a[k]) throw new RulesError(`${where}.action.${k} is not used by kind council`);
-  } else if (kind === 'duel') {
-    if (!a.target) throw new RulesError(`${where}.action.target (owner/repo@ref) is required for kind duel`);
+  } else if (kind === 'twincast' || kind === 'duel') {
+    if (!a.target) throw new RulesError(`${where}.action.target (owner/repo@ref) is required for kind twincast`);
     const arms = ['vary', 'a', 'b'].filter((k) => a[k]).length;
-    if (!a.preset && arms !== 3) throw new RulesError(`${where}.action needs a preset, or all of vary, a, and b, for kind duel`);
+    if (!a.preset && arms !== 3) throw new RulesError(`${where}.action needs a preset, or all of vary, a, and b, for kind twincast`);
     if (arms !== 0 && arms !== 3) throw new RulesError(`${where}.action must set all of vary, a, and b, or none`);
   }
   return a;

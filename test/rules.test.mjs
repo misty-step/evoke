@@ -38,6 +38,7 @@ test('examples/evoke.yaml parses, validates, and covers all six sources', () => 
     filter: { ref: 'refs/heads/main' }, action: { kind: 'run', target: 'acme/api@main', cmd: 'npm test' },
   });
   assert.deepEqual(byId['web-pr-checks'].filter, { action: ['opened', 'synchronize'] });
+  assert.equal(byId['verdict-regression-duel'].action.kind, 'twincast');
   assert.equal(byId['verdict-regression-duel'].action.b, 'cmd=npm test,skills=tdd-v2');
   for (const r of parsed.rules) {
     assert.match(r.repo ?? 'acme/x', /^acme\//, 'examples only use acme/* placeholders');
@@ -79,11 +80,11 @@ test('invalid evoke.yaml fails closed with a specific reason', () => {
     [doc('  - id: r1\n    source: github\n    event: push\n    action: { kind: run, target: acme/a, cmd: x }\n'), /source must be one of git, mirari, sentry, feedback, clock, verdict, \*/],
     [doc('  - id: r1\n    source: git\n    action: { kind: run, target: acme/a, cmd: x }\n'), /event is required/],
     [doc('  - id: r1\n    source: git\n    event: push\n'), /action is required/],
-    [doc('  - id: r1\n    source: git\n    event: push\n    action: { kind: deploy }\n'), /kind must be one of run, council, duel/],
+    [doc('  - id: r1\n    source: git\n    event: push\n    action: { kind: deploy }\n'), /kind must be one of run, council, twincast/],
     [doc('  - id: r1\n    source: git\n    event: push\n    action: { kind: run, target: acme/a }\n'), /cmd is required for kind run/],
     [doc('  - id: r1\n    source: git\n    event: push\n    action: { kind: run, cmd: x }\n'), /target .* is required for kind run/],
     [doc('  - id: r1\n    source: git\n    event: push\n    action: { kind: council }\n'), /preset or a question/],
-    [doc('  - id: r1\n    source: git\n    event: push\n    action: { kind: duel, target: acme/a, vary: cmd }\n'), /vary, a, and b/],
+    [doc('  - id: r1\n    source: git\n    event: push\n    action: { kind: twincast, target: acme/a, vary: cmd }\n'), /vary, a, and b/],
     [doc('  - id: r1\n    source: git\n    event: push\n    action: { kind: run, target: acme/a, cmd: x, model: cheap }\n'), /unknown key "model"/],
     [doc('  - id: r1\n    source: git\n    event: push\n    when: always\n    action: { kind: run, target: acme/a, cmd: x }\n'), /unknown key "when"/],
     [doc('  - id: r1\n    source: git\n    event: push\n    repo: not-a-repo\n    action: { kind: run, target: acme/a, cmd: x }\n'), /repo "not-a-repo" is invalid/],
@@ -289,6 +290,20 @@ async function emit(env, body) {
 
 const fired = (r) => r.dispatches.map((d) => d.rule_id);
 
+test('rules add accepts twincast and dispatches both twincast and legacy duel actions', async (t) => {
+  const edge = await startEdge();
+  t.after(() => edge.close());
+  const env = isolatedEnv({ EVOKE_URL: edge.url, EVOKE_API_TOKEN: TEST_SECRETS.EVOKE_API_TOKEN });
+  t.after(() => rmSync(join(env.EVOKE_STATE_DIR, '..'), { recursive: true, force: true }));
+  for (const kind of ['twincast', 'duel']) {
+    const result = await runCli(['rules', 'add', '--id', kind, '--source', 'verdict', '--event', 'verdict.regressed',
+      '--action-kind', kind, '--target', 'acme/api@main', '--preset', 'regression', '--json'], env);
+    assert.equal(result.code, 0, result.stderr || result.stdout);
+  }
+  const event = await emit(edge.env, { source: 'verdict', event_type: 'verdict.regressed', event_id: 'comparison', repo: 'acme/api' });
+  assert.deepEqual(event.dispatches.map(({ action }) => action), ['duel', 'twincast']);
+});
+
 test('Event -> Rule -> Run: every source queues dispatches for matching active rules only', async () => {
   const env = makeEnv();
   const applied = await call(env, 'POST', '/v1/rules/apply', { body: parseRulesDocument(EXAMPLE) });
@@ -353,8 +368,8 @@ test('Event -> Rule -> Run: every source queues dispatches for matching active r
   ]);
   assert.deepEqual([...new Set(all.dispatches.map((d) => d.source))].sort(), [...SOURCES].sort(), 'all six sources dispatched');
   assert.ok(all.dispatches.every((d) => d.status === 'queued' && d.run_id === null && /^dsp_[0-9a-f]{32}$/.test(d.dispatch_id)));
-  const duel = all.dispatches.find((d) => d.rule_id === 'verdict-regression-duel');
-  assert.deepEqual([duel.event_id, duel.rule_version, duel.action.kind, duel.action.target], ['verdict:v-1', 1, 'duel', 'acme/api@main']);
+  const twincast = all.dispatches.find((d) => d.rule_id === 'verdict-regression-duel');
+  assert.deepEqual([twincast.event_id, twincast.rule_version, twincast.action.kind, twincast.action.target], ['verdict:v-1', 1, 'twincast', 'acme/api@main']);
   const queuedForRule = await (await call(env, 'GET', '/v1/dispatches?rule_id=web-pr-checks&status=queued')).json();
   assert.equal(queuedForRule.dispatches.length, 1);
   assert.equal((await call(env, 'GET', '/v1/dispatches?rule_id=BAD!')).status, 400);
@@ -405,7 +420,7 @@ test('evoke sql reads rule_versions and rule_dispatches (and still refuses write
     assert.deepEqual(joined.json.columns, ['source', 'event_type', 'rule_id', 'rule_version', 'status', 'kind']);
     assert.deepEqual(joined.json.rows, [
       ['mirari', 'proposal.created', 'proposal-council', 1, 'queued', 'council'],
-      ['verdict', 'verdict.regressed', 'verdict-regression-duel', 1, 'queued', 'duel'],
+      ['verdict', 'verdict.regressed', 'verdict-regression-duel', 1, 'queued', 'twincast'],
     ]);
 
     const latest = await runCli(['sql', `SELECT count(*) AS active FROM rule_versions rv

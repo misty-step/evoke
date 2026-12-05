@@ -26,7 +26,7 @@ Every recorded run takes the same five steps, which the site's hero stage plays 
 | `evoke sql` | Query the Record read-only. The guard runs in the CLI and again at the edge. |
 | `evoke events` | Read the edge event bus from a cursor and acknowledge what you handled. |
 | `evoke rules` | Event → Rule → Run: apply a declarative `evoke.yaml`, list, add, and disable rules. Every change is a new append-only version. |
-| `evoke council` / `evoke duel` | Fixed shapes: three blind Frontier seats plus a chair, or two blind arms that differ in exactly one factor. |
+| `evoke council` / `evoke twincast` | Fixed shapes: three blind Frontier seats plus a chair, or two blind arms that differ in exactly one factor. |
 
 ```sh
 evoke run acme/example@v1.0 --record --seat fable --skills tdd -- npm test
@@ -34,7 +34,7 @@ evoke sql "SELECT run_id, seat, exit_code, evidence_status FROM runs WHERE repo 
 evoke events --since 1 --type feedback.created --json
 evoke rules apply -f evoke.yaml
 evoke council --question "Ship v0.1 today?" --dry-run --json
-evoke duel --repo acme/example@v1.0 --vary skills --a 'cmd=npm test,skills=tdd' --b 'cmd=npm test,skills=tdd-v2' --dry-run
+evoke twincast --repo acme/example@v1.0 --hypothesis "A revised skill improves test coverage" --vary skill --control tdd --treatment tdd-v2 --dry-run -- npm test
 ```
 
 ## Event → Rule → Run
@@ -48,7 +48,7 @@ Webhooks, cron ticks, studio loops, and repo audits are one primitive. An **even
 | `sentry` | Signed Sentry webhook: `issue.created` | A new error-level issue runs the smoke suite |
 | `feedback` | Signed Scry webhook: `feedback.created` | Feedback on `acme/web` goes to a triage council |
 | `clock` | The Worker's own cron: `clock.daily_reflect` | A nightly `npm audit` on `acme/api@main` |
-| `verdict` | `POST /v1/events` with the bearer token | `verdict.regressed` starts a one-factor duel |
+| `verdict` | `POST /v1/events` with the bearer token | `verdict.regressed` starts a one-factor twincast |
 
 ```yaml
 schema: evoke.rules/v1
@@ -64,7 +64,7 @@ rules:
 ```sh
 evoke rules apply -f evoke.yaml [--prune] [--dry-run] [--json]   # appends a version only when a rule changes
 evoke rules list [--all] [--source <src>] [--json]               # effective rules, or the full history
-evoke rules add --id <id> --source <src> --event <type> --action-kind <run|council|duel> [--repo <owner/repo>] [--target <repo@ref>] [--cmd <cmd>] [--preset <p>]
+evoke rules add --id <id> --source <src> --event <type> --action-kind <run|council|twincast> [--repo <owner/repo>] [--target <repo@ref>] [--cmd <cmd>] [--preset <p>]
 evoke rules disable <rule_id>                                    # appends a disabled version; history is kept
 ```
 
@@ -84,7 +84,7 @@ Rule versions live in `rule_versions` (append-only, indexed in FTS5) and matches
 | Running a command from an exact remote ref on a disposable VM | Deciding which agent works on what, and when (overmind) |
 | The Record: runs, transcripts, artifacts, and events | Long-lived memory distilled from the Record (memory layer) |
 | Hashing the skill files a run actually used | Writing, versioning, and publishing skills (spellbook) |
-| Council and duel shapes: who sits, on which commit, recorded | Judging which output is better (verdict) |
+| Council and twincast shapes: who sits, on which commit, recorded | Judging which output is better (verdict) |
 | Rules: versioned `evoke.yaml`, matching, and the dispatch queue | Claiming dispatches and scheduling the work (overmind) |
 | Edge events: signed webhooks, cron ticks, cursors, and acks | Reflecting on the Record and proposing change (mirari) |
 

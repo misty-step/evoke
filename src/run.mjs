@@ -98,11 +98,11 @@ export function buildRunScript({ runId, repo, url, baseSha, ref, seat, model, ef
     EVOKE_REF: ref,
     EVOKE_BASE_SHA: baseSha,
     EVOKE_SEAT: seat || '',
+    EVOKE_MODEL: model ?? '',
+    EVOKE_EFFORT: effort ?? '',
     EVOKE_DUEL_ID: duelId || '',
     EVOKE_SKILLS_DIR: '$HOME/.evoke/skills',
   };
-  if (model) env.EVOKE_MODEL = model;
-  if (effort) env.EVOKE_EFFORT = effort;
   if (prompt) env.EVOKE_PROMPT_FILE = '$HOME/.evoke/prompt.md';
   if (stage) env.EVOKE_STAGE_DIR = '$HOME/.evoke/stage';
   if (profile) {
@@ -353,7 +353,7 @@ export function parseRunArgs(argv) {
 function validateRunKind({ runKind = 'ops', duelId, soloReason }) {
   if (!RUN_KINDS.includes(runKind)) throw new UsageError(`--kind must be one of: ${RUN_KINDS.join(', ')}`);
   if (runKind === 'build' && !duelId && !soloReason?.trim()) {
-    throw new UsageError('Solo build runs require --solo-reason "<why>" (prefer evoke duel for builds to maintain Duel Coverage %)');
+    throw new UsageError('Solo build runs require --solo-reason "<why>" (prefer evoke twincast for builds to maintain Twincast Coverage %)');
   }
 }
 

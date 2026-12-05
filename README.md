@@ -1,6 +1,6 @@
 # evoke
 
-Self-recording execution, a universal cloud Record, an edge event bus with one `Event → Rule → Run` primitive, and deterministic council/duel shapes.
+Self-recording execution, a universal cloud Record, an edge event bus with one `Event → Rule → Run` primitive, and deterministic council/twincast shapes.
 
 **Run from a ref. Record what it proves.** evoke boots a disposable VM at an exact commit, scrubs every byte that leaves it, and files the run in one cloud Record you can query from anywhere.
 
@@ -23,10 +23,10 @@ Configuration comes from the environment, or from `~/.config/evoke/evoke.env` (k
 | `EVOKE_API_TOKEN` | (none) | Bearer token for `/v1/*`. Never injected into VMs. |
 | `EVOKE_GIT_BASE` | `https://github.com` | Where `owner/repo` resolves |
 | `EVOKE_BOAT_BIN` | `boat` | Boat CLI binary |
-| `EVOKE_STATE_DIR` | `~/.local/state/evoke` | Outbox, sync cursors, duel keys |
+| `EVOKE_STATE_DIR` | `~/.local/state/evoke` | Outbox, sync cursors, twincast keys |
 | `EVOKE_HOST` | short hostname | Host label on runs and transcripts |
 | `EVOKE_SKILLS_DIR` | `~/.claude/skills` | Where `--skills` names resolve |
-| `VERDICT_URL` | (none) | Base URL for automatic blind duel registration |
+| `VERDICT_URL` | (none) | Base URL for automatic blind twincast registration |
 | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | (none) | Optional Cloudflare Access service token for Verdict |
 
 ## Verbs
@@ -53,7 +53,7 @@ evoke rules disable feedback-triage
 
 # 5. Compare two build approaches or convene a council.
 evoke council --question "Ship v0.1 today?" --dry-run --json
-evoke duel --repo acme/example@v1.0 --hypothesis "A structured brief yields a clearer result" \
+evoke twincast --repo acme/example@v1.0 --hypothesis "A structured brief yields a clearer result" \
   --vary prompt --control structured-spec --treatment high-bitrate-dump \
   --judge verdict:human --record -- ./build.sh
 ```
@@ -84,11 +84,11 @@ The edge checks a `verified` claim too. If any referenced artifact is missing fr
 
 Use `--kind build|verify|deploy|scout|canary|ops` to classify a run. The default is `ops`. A solo build requires a non-empty `--solo-reason`, for example `evoke run acme/example@main --kind build --solo-reason "urgent hotfix" -- ./build.sh`. The Record stores the classification as `meta.run_kind` and the reason as `meta.solo_reason`.
 
-**Duel Coverage %** is the percentage of recorded build runs with a `duel_id`. Each duel contributes two build runs. The query returns `NULL` for the percentage when there are zero classified builds.
+**Twincast Coverage %** is the percentage of recorded build runs with a `duel_id`. Each twincast contributes two build runs. The query returns `NULL` for the percentage when there are zero classified builds.
 
 ```sh
-evoke sql "SELECT COUNT(duel_id) AS duel_build_runs, COUNT(*) AS build_runs,
-  100.0 * COUNT(duel_id) / NULLIF(COUNT(*), 0) AS duel_coverage_pct
+evoke sql "SELECT COUNT(duel_id) AS twincast_build_runs, COUNT(*) AS build_runs,
+  100.0 * COUNT(duel_id) / NULLIF(COUNT(*), 0) AS twincast_coverage_pct
   FROM runs WHERE json_extract(meta_json, '$.run_kind') = 'build'"
 ```
 
@@ -137,15 +137,15 @@ Evoke uploads the effective configuration to `$HOME/.evoke/profile.json` and `$H
 
 The seats are a frozen constant in [`src/council.mjs`](src/council.mjs): `claude-fable-5-2`, `gpt-6.2-astra`, and `gemini-4-carbon-high`, all at effort `high`, plus a Frontier chair (`--chair fable|astra`). No flag can change a model, provider, or effort. `--model`, `--effort`, `--provider`, `--seat`, `--tier`, `--fast`, and any unknown flag exit 2. The seats answer blind in separate conversations on one ephemeral VM. The chair synthesizes over shuffled, anonymous papers. All four papers and the verdict are recorded under one `group_id`.
 
-### `evoke duel`
+### `evoke twincast`
 
-Use `evoke duel` for builds. State a hypothesis, name one factor with `--vary skill|mcp|model|effort|prompt`, and supply `--control` and `--treatment` specs. Each spec can be a scalar for the varied factor, comma-separated key-value pairs such as `seat=claude-opus-5-5,skills=animate`, or a JSON object such as `{"model":"gpt-6.2-sol","skill":["animate"]}`. The command after `--` and shared flags such as `--seat`, `--skills`, `--mcp`, and `--profile` apply to both arms. Arm specs can override factor values. Identical arms, multiple differences, or a mismatch with `--vary` exit 2 before a VM boots.
+Use `evoke twincast` for builds. State a hypothesis, name one factor with `--vary skill|mcp|model|effort|prompt`, and supply `--control` and `--treatment` specs. Each spec can be a scalar for the varied factor, comma-separated key-value pairs such as `seat=claude-opus-5-5,skills=animate`, or a JSON object such as `{"model":"gpt-6.2-sol","skill":["animate"]}`. The command after `--` and shared flags such as `--seat`, `--skills`, `--mcp`, and `--profile` apply to both arms. Arm specs can override factor values. Identical arms, multiple differences, or a mismatch with `--vary` exit 2 before a VM boots.
 
-Skills and MCP servers use the run engine's provisioning. Select a profile to vary named MCP servers. The command can read `$EVOKE_MODEL` (also `$EVOKE_SEAT`), `$EVOKE_EFFORT`, or the inline arm prompt via `$EVOKE_PROMPT_FILE`. `--record` collects evidence from `$EVOKE_OUT`. The two arms run in parallel on separate VMs from a single resolved `base_sha`. Both build records carry the `duel_id`, hypothesis, varied factor, and effective factor values.
+Skills and MCP servers use the run engine's provisioning. `--vary mcp` requires `--profile`, including for dry runs. The command can read `$EVOKE_MODEL` (also `$EVOKE_SEAT`), `$EVOKE_EFFORT`, or the inline arm prompt via `$EVOKE_PROMPT_FILE`. `--record` collects evidence from `$EVOKE_OUT`. The two arms run in parallel on separate VMs from a single resolved `base_sha`. Both build records carry the `duel_id`, hypothesis, varied factor, and effective factor values.
 
 `--judge` accepts `human` (default), `frontier`, `verdict:human`, or `verdict:frontier`. With `VERDICT_URL` configured, Evoke submits plain-text results to `POST /api/duels`. Verdict assigns the slots visible to judges. Evoke saves its salted A/B mapping locally under `$EVOKE_STATE_DIR/duels`. The JSON summary and the Record's `duel.completed` event carry the experiment, run and evidence references, and registration status. An unset URL reports `unwired`. A retryable failure reports `queued` and can be retried with `evoke outbox --flush`. A permanent HTTP rejection reports `rejected`. Registration status leaves the arm exit codes intact.
 
-`--a` and `--b` remain aliases for `--control` and `--treatment`. The legacy pair still accepts embedded `cmd=` specs and `--vary cmd`. `skills`, `seat`, and `prompt_style` normalize to `skill`, `model`, and `prompt`.
+`evoke duel` is a silent compatibility alias. `--a` and `--b` remain aliases for `--control` and `--treatment`. The legacy pair still accepts embedded `cmd=` specs and `--vary cmd`. `skills`, `seat`, and `prompt_style` normalize to `skill`, `model`, and `prompt`.
 
 ### `evoke rules`: Event → Rule → Run
 
@@ -172,7 +172,7 @@ rules:
     repo: acme/api              # optional: owner/repo or owner/*
     filter:                     # optional: dotted payload path -> value or [values]
       ref: refs/heads/main
-    action:                     # run (target + cmd) | council (preset or question) | duel (target + preset, or vary/a/b)
+    action:                     # run (target + cmd) | council (preset or question) | twincast (target + preset, or vary/a/b)
       kind: run
       target: acme/api@main
       cmd: npm test
@@ -180,7 +180,7 @@ rules:
 
 ```sh
 evoke rules apply -f evoke.yaml [--prune] [--dry-run] [--json]
-evoke rules add --id <id> --source <src> --event <type> [--repo <owner/repo>] --action-kind <run|council|duel> \
+evoke rules add --id <id> --source <src> --event <type> [--repo <owner/repo>] --action-kind <run|council|twincast> \
   [--target <repo@ref>] [--cmd <cmd>] [--preset <p>] [--filter <path=value>]... [--json]
 evoke rules list [--all] [--source <src>] [--json]
 evoke rules disable <rule_id> [--json]
@@ -260,7 +260,7 @@ npm test
 
 - Every scrubber family
 - Remote ref resolution against a real bare repo, including annotated and nested tags
-- The frozen council roster and duel `diff_count == 1` enforcement
+- The frozen council roster and twincast `diff_count == 1` enforcement
 - The Worker, run against an in-memory D1 (`node:sqlite` with the real migrations and FTS5) and an in-memory R2
 - `evoke.yaml` parsing and fail-closed validation, append-only rule versioning (`add` v1 → unchanged `apply` → modified `apply` v2 → `disable` v3), `Event → Rule → Run` dispatch across all six sources, disabled rules skipped, and `evoke sql` over `rule_versions` and `rule_dispatches`
 - End-to-end `evoke run` through a fake Boat binary: ACK before teardown, outbox on outage, and evidence states
@@ -268,7 +268,7 @@ npm test
 
 ## Boundaries
 
-evoke owns execution from a ref, the Record, the scrubber, the edge event bus, the `Event → Rule → Run` rules and their dispatch queue, and the council and duel shapes. It does not schedule agents (overmind), keep long-lived memory, author skills (spellbook), judge outcomes (verdict), or reflect on the Record (mirari).
+evoke owns execution from a ref, the Record, the scrubber, the edge event bus, the `Event → Rule → Run` rules and their dispatch queue, and the council and twincast shapes. It does not schedule agents (overmind), keep long-lived memory, author skills (spellbook), judge outcomes (verdict), or reflect on the Record (mirari).
 
 ## License
 
