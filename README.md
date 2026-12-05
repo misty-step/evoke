@@ -26,7 +26,7 @@ Configuration comes from the environment, or from `~/.config/evoke/evoke.env` (k
 | `EVOKE_STATE_DIR` | `~/.local/state/evoke` | Outbox, sync cursors, twincast keys |
 | `EVOKE_HOST` | short hostname | Host label on runs and transcripts |
 | `EVOKE_SKILLS_DIR` | `~/.claude/skills` | Where `--skills` names resolve |
-| `VERDICT_URL` | (none) | Base URL for automatic blind twincast registration |
+| `VERDICT_URL` | (none) | Base URL for Verdict decks and automatic blind twincast registration |
 | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | (none) | Optional Cloudflare Access service token for Verdict |
 
 ## Verbs
@@ -205,6 +205,25 @@ evoke rules validate -f evoke.yaml            # offline; for CI
 evoke sql "SELECT d.rule_id, d.rule_version, e.source, e.event_type, d.status
            FROM rule_dispatches d JOIN events e ON e.seq = d.event_seq ORDER BY d.event_seq DESC LIMIT 10"
 ```
+
+To send both arms to one Initiative Elo Deck, add `--deck <slug>` to the twincast command. Use `--deck-title <title>` to create or upsert a blind visual deck. Deck submission implies `--record`, so write screenshots and walkthroughs to `$EVOKE_OUT` using names such as `desktop-light.png`, `desktop-dark.png`, `mobile.png`, and `walkthrough.mp4`. For already hosted assets, write a `verdict-media.json` media object to `$EVOKE_OUT` with fields such as `desktop` and `preview_url`. Evoke batches both arms after they produce blind-safe media and reports the deck and count in `verdict_registration`. A failed deck submission returns a nonzero exit code.
+
+### `evoke verdict`
+
+```bash
+evoke verdict decks
+evoke verdict deck-create --id mirari-landing --title "Mirari Landing Page" \
+  --description "Greenfield Calm Editorial landing page candidates"
+evoke verdict add-candidate --deck mirari-landing --id cand-01 \
+  --desktop https://assets.example/a/01/desktop-light.png \
+  --desktop-dark https://assets.example/a/01/desktop-dark.png \
+  --label "Linen Design + Codex (v1)" --engine linen --model linen-design-v1 --cost-usd 0.19
+evoke verdict add-candidate --deck mirari-landing --file candidates.json
+```
+
+All three commands support `--json`. Deck creation defaults to a blind visual deck asking “Which is better?” Set `--kind text` or `--question` to customize it. For an open deck, pass `--open` at creation and on candidate submission. Keep model and vendor names in provenance flags and use neutral titles, prose, IDs, and media URLs for blind judging.
+
+Repeat `add-candidate` to submit more entries, or use one file for a batch of 5, 10, or 20. The file wraps candidates in a `{"candidates":[...]}` object. Each entry takes `title`, optional `id` and `body`, a `media` object (`desktop`, `desktop_dark`, `mobile`, `video`, `preview_url`, `images`), and optional `provenance` (`label`, `engine`, `model`, `cost_usd`, `run_id`, `artifact_url`). Use artifact URLs Verdict can access.
 
 ## Cost and usage
 

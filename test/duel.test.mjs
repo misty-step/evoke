@@ -58,7 +58,7 @@ async function mockVerdict(t, reply) {
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     requests.push({ method: req.method, path: req.url, headers: req.headers, body });
-    const [status, response] = reply();
+    const [status, response] = reply(requests.at(-1));
     res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(response));
   });
@@ -395,4 +395,52 @@ test('run kinds persist in the cloud and enable an exact Twincast Coverage query
   assert.equal(query.code, 0, query.stderr);
   assert.deepEqual(query.json.columns, ['duel_build_runs', 'build_runs', 'coverage_pct']);
   assert.deepEqual(query.json.rows, [[2, 3, 100 * 2 / 3]]);
+});
+
+test('twincast records visual evidence and batches both arms into one initiative deck', async (t) => {
+  const verdict = await mockVerdict(t, ({ path, body }) => path === '/api/lists'
+    ? [200, { list: body, lens: {}, href: '/app/judge/landing/default', rank_href: '/app/rank/landing' }]
+    : [201, { items: body.candidates, count: body.candidates.length }]);
+  const env = setup(t, { VERDICT_URL: verdict.url });
+  const base = [...TWINCAST, '--vary', 'model', '--control', 'claude-test', '--treatment', 'gemini-test',
+    '--deck', 'landing', '--cost-usd', '0.19'];
+  const command = [
+    'printf "%s light" "$EVOKE_MODEL" > "$EVOKE_OUT/desktop-light.png"',
+    'printf "%s dark" "$EVOKE_MODEL" > "$EVOKE_OUT/desktop-dark.png"',
+    'printf "%s phone" "$EVOKE_MODEL" > "$EVOKE_OUT/mobile.png"',
+    'printf "%s video" "$EVOKE_MODEL" > "$EVOKE_OUT/walkthrough.mp4"',
+    'printf \'%s\' \'{"preview_url":"https://assets.example/preview.html","images":["https://assets.example/%2563odex.png"]}\' > "$EVOKE_OUT/verdict-media.json"',
+    'printf "A calm editorial composition by %s.\n" "$EVOKE_MODEL"',
+  ].join('\n');
+  const result = await runCli([...base, '--deck-title', 'Editorial landing', '--', command], env);
+  assert.equal(result.code, 0, result.stderr || result.stdout);
+  assert.deepEqual(result.json.verdict_registration, { status: 'registered', deck: 'landing', count: 2 });
+  assert.deepEqual(completedEvent(result.json.duel_id), result.json);
+  assert.deepEqual(verdict.requests.map(({ path }) => path), ['/api/lists', '/api/lists/landing/items']);
+  assert.deepEqual(verdict.requests[0].body, { id: 'landing', title: 'Editorial landing',
+    question: 'Which is better?', kind: 'visual', blind: true });
+  const { candidates } = verdict.requests[1].body;
+  assert.equal(new Set(candidates.map(({ id }) => id)).size, 2);
+  assert.deepEqual(candidates.map(({ provenance }) => provenance.model).sort(), ['claude-test', 'gemini-test']);
+  for (const { provenance, ...visible } of candidates) {
+    assert.equal(provenance.cost_usd, 0.19);
+    const arm = result.json.arms.find(({ run_id }) => run_id === provenance.run_id);
+    assert.ok(arm.recorded);
+    assert.equal(arm.evidence_status, 'verified');
+    for (const slot of ['desktop', 'desktop_dark', 'mobile', 'video']) assert.ok(arm.artifact_urls.includes(visible.media[slot]));
+    assert.equal(new Set(Object.values(visible.media)).size, 5);
+    assert.equal(visible.media.preview_url, 'https://assets.example/preview.html');
+    assert.doesNotMatch(JSON.stringify(visible), /claude|gemini|codex|%2563|control|treatment/i);
+  }
+
+  const existing = await runCli([...base, '--', command], env);
+  assert.equal(existing.code, 0, existing.stderr);
+  assert.equal(verdict.requests.length, 3);
+  assert.equal(verdict.requests[2].path, '/api/lists/landing/items');
+
+  const missing = await runCli([...base, '--deck-title', 'Editorial landing', '--', 'echo No screenshots'], env);
+  assert.equal(missing.code, 1, missing.stdout);
+  assert.equal(missing.json.verdict_registration.status, 'rejected');
+  assert.match(missing.json.verdict_registration.reason, /blind-safe visual artifacts/);
+  assert.equal(verdict.requests.length, 3);
 });

@@ -9,6 +9,9 @@ import { flushOutbox, listOutbox } from './outbox.mjs';
 import { executeRun, parsePutArgs, parseRunArgs, putFile } from './run.mjs';
 import { parseCouncilArgs, runCouncil } from './council.mjs';
 import { UsageError } from './errors.mjs';
+import {
+  addVerdictCandidates, candidatesFromFlags, createVerdictDeck, listVerdictDecks, parseVerdictArgs, VERDICT_HELP,
+} from './verdict.mjs';
 import { parseTwincastArgs, runTwincast } from './duel.mjs';
 import { parseSyncArgs, runSync } from './sync.mjs';
 import { importExitCode, parseImportArgs, runImport } from './import.mjs';
@@ -45,9 +48,11 @@ Usage:
   evoke council --question "..." [--chair fable|astra] [--dry-run] [--json]
   evoke twincast --repo <owner/repo@ref> --hypothesis <text> --vary <skill|mcp|model|effort|prompt>
                  --control <spec> --treatment <spec> [--judge <verdict:human|verdict:frontier|human|frontier>]
+                 [--deck <slug> [--deck-title <title>]]
                  [--cost-usd <n>] [--credits-used <n>] [--cost-source <s>] [--cost-detail <json>]
                  [--profile <name>] [--ttl <sec>] [--record] [--dry-run] [--json] -- <cmd...>
       --a / --b        aliases for --control / --treatment
+${VERDICT_HELP}
   evoke cost log --provider <p> --model <m> (--cost-usd <n> | --designs <n> for linen) [--credits-used <n>] [--generation-id <id>]
                  [--repo <r>] [--run-id <id>] [--prompt-tokens <n>] [--completion-tokens <n>] [--images <n>] [--estimated] [--json]
   evoke cost summary [--days <30>] [--daily-cap <10>] [--json]
@@ -302,6 +307,35 @@ function installMacSync(args, env, io) {
   return res.status ?? 1;
 }
 
+async function runVerdict(cfg, args, io) {
+  if (args.length === 1 && ['--help', '-h'].includes(args[0])) {
+    io.out(`${VERDICT_HELP}\n`);
+    return 0;
+  }
+  const opts = parseVerdictArgs(args);
+  if (opts.sub === 'decks') {
+    const data = await listVerdictDecks(cfg);
+    if (opts.json) emitJson(io, data);
+    else if (!data.decks.length) io.out('No Verdict decks.\n');
+    else {
+      for (const deck of data.decks) {
+        const slug = deck.list ?? deck.id;
+        const href = deck.href ? new URL(deck.href, cfg.verdictUrl).href : '—';
+        io.out(`${deck.title} (${slug})  ${deck.kind}  ${deck.entries ?? deck.candidate_count ?? '—'} candidates  ${deck.unjudged ?? deck.unjudged_pairs ?? '—'} unjudged pairs  ${href}\n`);
+      }
+    }
+  } else if (opts.sub === 'deck-create') {
+    const data = await createVerdictDeck(cfg, { ...opts, blind: !opts.open });
+    if (opts.json) emitJson(io, data);
+    else io.out(`${data.list.title ?? opts.title} (${data.list.id ?? opts.id})  ${new URL(data.href, cfg.verdictUrl).href}\n`);
+  } else {
+    const data = await addVerdictCandidates(cfg, opts.deck, candidatesFromFlags(opts), { blind: !opts.open });
+    if (opts.json) emitJson(io, data);
+    else io.out(`Added ${data.count} candidate${data.count === 1 ? '' : 's'} to ${opts.deck}\n`);
+  }
+  return 0;
+}
+
 /** Run the CLI; returns the process exit code. */
 export async function main(argv, { env = process.env, io = stdio } = {}) {
   const [verb, ...rest] = argv;
@@ -373,6 +407,8 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
         else io.out(`${result.verdict}\n\ncouncil ${result.council_id} recorded=${result.recorded}\n`);
         return exitCode;
       }
+      case 'verdict':
+        return await runVerdict(cfg, rest, io);
       case 'twincast':
       case 'duel': {
         const opts = parseTwincastArgs(rest);
