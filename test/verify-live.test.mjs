@@ -9,6 +9,7 @@ import { isolatedEnv, runCli } from './helpers/cli.mjs';
 import { startEdge } from './helpers/edge.mjs';
 import { CLIENT_ID, CLIENT_SECRET, RELEASE, startLiveSite } from './helpers/live-site.mjs';
 import { inspectLandmark, installRouting, parseVerifyLiveArgs } from '../src/verify-live.mjs';
+import { verdictContentCounts, verifyVerdictJourney } from '../src/verdict-journey.mjs';
 
 test('canonical registry holds all nine surfaces and a full sweep checks both viewports', () => {
   const { surfaces, mobile } = parseVerifyLiveArgs(['--all']);
@@ -18,8 +19,20 @@ test('canonical registry holds all nine surfaces and a full sweep checks both vi
     'mirari-public', 'spellbook-public', 'auth-public', 'mistystep-public',
   ]);
   assert.deepEqual(surfaces[1].accessScopedPaths, ['/app', '/app/', '/api/']);
+  assert.equal(surfaces[1].journey, 'verdict-open-queue');
   assert.equal(surfaces[7].extraChecks[0].path, '/api/auth/.well-known/openid-configuration');
-  assert.throws(() => parseVerifyLiveArgs(['--all', '--url', 'http://localhost']), /choose one/);
+  assert.throws(() => parseVerifyLiveArgs(['--all', '--url', 'http://localhost']), /cannot be combined/);
+});
+
+test('verify-live validates journeys and keeps registered checks on URL overrides', () => {
+  const url = 'http://localhost/preview';
+  assert.throws(() => parseVerifyLiveArgs(['--url', url, '--journey', 'unknown']), /unknown journey/);
+  assert.throws(() => parseVerifyLiveArgs(['--all', '--journey', 'verdict-open-queue']), /requires --surface or --url/);
+  assert.throws(() => parseVerifyLiveArgs(['--surface', 'unknown', '--url', url]), /unknown surface ID/);
+  const { surfaces: [override] } = parseVerifyLiveArgs(['--surface', 'verdict-app', '--url', url]);
+  assert.deepEqual(override, {
+    ...parseVerifyLiveArgs(['--surface', 'verdict-app']).surfaces[0], url, auth: 'public',
+  });
 });
 
 test('authenticated routing removes HTTP/2 pseudo-headers before fetching', async () => {
@@ -234,4 +247,109 @@ test('missing Chrome fails closed as runner error', async (t) => {
   const run = await runCli(['verify-live', '--url', site.url + '/app', '--json'], isolatedEnv({ EVOKE_CHROME_EXECUTABLE: '/missing/chrome' }));
   assert.equal(run.code, 4, run.stdout);
   assert.equal(run.json.overall_status, 'RUNNER_ERROR');
+});
+
+test('Verdict content scan counts each marker across whitespace and ignores ordinary prose', () => {
+  assert.deepEqual(verdictContentCounts('Build\ncomparison Build Comparison BUILD RESULT {"exitCode" :0, "type": "exit"}')
+    .map(([, count]) => count), [2, 1, 1, 1]);
+  assert.ok(verdictContentCounts('Compare two designs and leave a critique note.').every(([, count]) => count === 0));
+});
+
+test('Verdict retries navigation context errors and reports a back navigation timeout', async () => {
+  const url = 'https://verdict.example/app/judge/duels/text';
+  const states = [
+    new Error('Execution context was destroyed'),
+    new Error('Cannot find context with specified id'),
+    new Error('Evaluation failed, most likely because of a navigation'),
+    { text: '', links: [url] },
+    { text: '', stageVisible: true, textPair: true },
+  ];
+  const failures = [];
+  const page = {
+    evaluate: async () => {
+      const state = states.shift();
+      if (state instanceof Error) throw state;
+      return state;
+    },
+    locator: () => ({ all: async () => [{ evaluate: async () => url, click: async () => {} }] }),
+    goBack: async () => { throw Object.assign(new Error('Navigation timed out'), { name: 'TimeoutError' }); },
+  };
+  const passed = await verifyVerdictJourney(page, 'main', new Set(), (...failure) => failures.push(failure), () => false);
+  assert.equal(passed, false);
+  assert.deepEqual(failures, [['journey', 'Verdict could not return to the open queue after the text duel']]);
+});
+
+test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pills, and broken arms', { timeout: 120_000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'evoke-verdict-journey-'));
+  const requests = [];
+  const duel = '/app/judge/duels/';
+  const svg = (right) => `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100">
+    <rect width="160" height="100" fill="${right ? '#713cf0' : '#007a73'}"/>
+    <text x="20" y="58" fill="white" font-size="24">${right ? 'Studio B' : 'Studio A'}</text>
+  </svg>`;
+  const cases = [
+    ['clean', '', ''],
+    ['async', '', ''],
+    ['comparison', '', '<article>Build Comparison</article>', 'Build comparison'],
+    ['result', '<h1 style="text-transform: uppercase">Build result</h1>', '', 'Build result'],
+    ['json', '', '<pre>{"exitCode":0,"type":"exit"}</pre>', 'runner exit'],
+    ['pills', '', '<form aria-label="Taste signal"><input aria-label="Taste note"><div aria-label="Critique tags"><button class="taste-chip">Brand fit</button></div></form>', 'Critique tags'],
+    ['broken', '', '', 'broken media'],
+    ['http', '', '', 'HTTP 404 /api/media/http'],
+  ];
+  let fixture = cases[0];
+  const server = createServer((req, res) => {
+    requests.push([req.method, req.url]);
+    const [mode, queue, judge] = fixture;
+    if (req.url === '/healthz') {
+      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, release: RELEASE }));
+    }
+    if (req.url.startsWith('/api/media/')) {
+      const body = mode === 'broken' && req.url.endsWith('/right') ? 'invalid SVG' : svg(req.url.endsWith('/right'));
+      return res.writeHead(mode === 'http' ? 404 : 200, { 'content-type': 'image/svg+xml' }).end(body);
+    }
+    const asyncClick = mode === 'async'
+      ? ' onclick="event.preventDefault(); const a = this; setTimeout(() => location.href = a.href, 95)"' : '';
+    const card = (id) => `<article data-deck="duel/${id}"><a class="deck-link" href="${duel}${id}"${asyncClick}>Open ${id} duel</a></article>`;
+    const image = (side) => `<article data-side="${side}"><img width="160" height="100" src="/api/media/${mode}/${side}" alt="${side} design"></article>`;
+    const stage = req.url === duel + 'text'
+      ? '<article data-side="left">Left copy</article><article data-side="right">Right copy</article>'
+      : image('left') + image('right');
+    const page = req.url === '/app'
+      ? `<section class="queue" aria-busy="true">Loading your decks…</section><script>
+          setTimeout(() => { document.querySelector('.queue').outerHTML = ${JSON.stringify(queue + card('text') + card('visual'))}; }, 250);
+        </script>`
+      : `<section class="judge"><h1>Which design works better?</h1><div id="stage">${stage}</div>${req.url.endsWith('/visual') ? judge : ''}</section>`;
+    res.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><meta name="viewport" content="width=device-width"><main style="min-height:180px">${page}</main>`);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => Promise.all([new Promise((resolve) => server.close(resolve)), rm(dir, { recursive: true, force: true })]));
+  const url = `http://127.0.0.1:${server.address().port}/app`;
+  const env = isolatedEnv();
+  for (const scenario of cases) {
+    fixture = scenario;
+    const [mode, , , diagnostic] = scenario;
+    await t.test(mode, async () => {
+      requests.length = 0;
+      const registered = mode === 'clean' || mode === 'result';
+      const args = registered ? ['--surface', 'verdict-app', '--url', url]
+        : ['--url', url, '--journey', 'verdict-open-queue'];
+      const run = await runCli(['verify-live', ...args, '--json', '--out', join(dir, mode),
+        ...(mode === 'clean' ? ['--mobile'] : [])], env);
+      assert.equal(run.code, diagnostic ? 2 : 0, run.stdout + run.stderr);
+      const report = run.json;
+      assert.equal(report.overall_status, diagnostic ? 'OPEN_RED' : 'PASS');
+      const failures = report.results[0].failures.map(({ message }) => message).join('\n');
+      if (diagnostic) assert.ok(failures.includes(diagnostic), failures);
+      if (mode === 'json') assert.match(failures, /runner exitCode JSON[\s\S]*runner exit JSON/);
+      if (!diagnostic) {
+        assert.deepEqual(report.results[0].screenshots, registered
+          ? ['verdict-app-desktop.png', 'verdict-app-mobile.png'] : ['custom-desktop.png']);
+        assert.ok(requests.some(([, path]) => path === duel + 'text'));
+        assert.ok(requests.some(([, path]) => path === duel + 'visual'));
+        assert.ok(requests.some(([, path]) => path === `/api/media/${mode}/right`));
+        assert.ok(requests.every(([method]) => method === 'GET'));
+      }
+    });
+  }
 });

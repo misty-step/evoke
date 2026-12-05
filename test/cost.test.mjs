@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { main } from '../src/cli.mjs';
+import { parseCostArgs } from '../src/cost.mjs';
 import { call, makeEnv, startEdge } from './helpers/edge.mjs';
 import { isolatedEnv, runCli } from './helpers/cli.mjs';
 
@@ -121,4 +122,43 @@ test('CLI TryJuice sync only lists completed usage, stores its estimate and chec
   assert.equal(rows.length, 2);
   assert.equal(rows[0].estimated, 1);
   assert.equal(JSON.parse(rows[0].meta_json).rate_card.image_usd_each, 0.5);
+});
+
+test('Linen prices a design count or accepts an explicit charge', () => {
+  const args = ['log', '--provider', 'linen', '--model', 'linen-design'];
+  const estimate = parseCostArgs([...args, '--designs', '3']).event;
+  assert.equal(estimate.cost_usd, 0.57);
+  assert.equal(estimate.estimated, true);
+  assert.deepEqual(estimate.meta, { designs: 3, usd_per_design: 0.19 });
+  const billed = parseCostArgs([...args, '--designs', '1', '--cost-usd', '0.25']).event;
+  assert.equal(billed.cost_usd, 0.25);
+  assert.equal(billed.estimated, false);
+  assert.deepEqual(billed.meta, { designs: 1 });
+  assert.equal(parseCostArgs([...args, '--cost-usd', '0']).event.cost_usd, 0);
+  for (const value of ['-1', '1.5', 'Infinity', ' ']) {
+    assert.throws(() => parseCostArgs([...args, '--designs=' + value]), /non-negative safe integer/);
+  }
+  assert.throws(() => parseCostArgs(['log', '--provider', 'tryjuice', '--model', 'image', '--designs', '1']), /requires --provider linen/);
+});
+
+test('CLI logs Linen at $0.19 and summarizes it alongside TryJuice without provider calls', async (t) => {
+  const edge = await startEdge();
+  t.after(() => edge.close());
+  const env = isolatedEnv({ EVOKE_API_TOKEN: edge.env.EVOKE_API_TOKEN, EVOKE_URL: edge.url });
+  const log = await runCli(['cost', 'log', '--provider', 'linen', '--model', 'linen-design', '--designs', '1'], env);
+  assert.equal(log.code, 0, log.stderr);
+  assert.match(log.stdout, /linen  \$0\.19 estimated/);
+  const juice = await runCli(['cost', 'log', '--provider', 'tryjuice', '--model', 'fixture', '--cost-usd', '1'], env);
+  assert.equal(juice.code, 0, juice.stderr);
+  const summary = await runCli(['cost', 'summary', '--json'], env);
+  assert.equal(summary.code, 0, summary.stderr);
+  assert.deepEqual(summary.json.by_provider.map(({ provider, cost_usd }) => [provider, cost_usd]), [
+    ['tryjuice', 1], ['linen', 0.19],
+  ]);
+  assert.deepEqual(summary.json.recent.find(({ provider }) => provider === 'linen').meta, {
+    designs: 1, usd_per_design: 0.19,
+  });
+  const human = await runCli(['cost', 'summary'], env);
+  assert.equal(human.code, 0, human.stderr);
+  assert.match(human.stdout, /linen  \$0\.19 \(1\)/);
 });

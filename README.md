@@ -213,9 +213,12 @@ Use `--cost-usd`, `--credits-used`, `--cost-source`, and `--cost-detail '{"image
 ```bash
 evoke cost log --provider example --model text-v1 --cost-usd 0.42 --credits-used 3 \
   --generation-id sample-123 --repo misty-step/evoke --prompt-tokens 1800 --completion-tokens 230 --images 1
+evoke cost log --provider linen --model linen-design --designs 1
 evoke cost summary --days 30 --daily-cap 10 --json
 evoke cost sync-juice --daily-cap 10 --json
 ```
+
+Linen (linen.ai) estimates are $0.19 per design. Supply `--cost-usd` to log the actual charge, with `--designs` optional for the usage count.
 
 The Record upserts costs by provider and generation ID. A run with a USD total supplies the USD for its linked events while their usage still contributes to the rollups. Unlinked events and events for unpriced runs contribute their own amounts. UTC windows include the current calendar day. Summary and sync exit 1 if today's Record total exceeds the cap.
 
