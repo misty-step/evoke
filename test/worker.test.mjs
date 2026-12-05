@@ -61,6 +61,35 @@ test('API routes require the bearer token (constant-time compare)', async () => 
   assert.equal((await call(unconfigured, 'GET', '/v1/runs', { token: 'anything' })).status, 503, 'fail closed without a server token');
 });
 
+test('GET /v1/watchdog/status reports incidents and latest surface counts for Overmind', async () => {
+  const env = makeEnv();
+  const passing = await call(env, 'POST', '/v1/watchdog/runs', { body: {
+    id: 'watchdog-pass',
+    checked_at: '2020-01-01T00:00:00Z',
+    results: [{ surface_id: 'verdict-public', status: 'PASS', initial_status: 'PASS' }],
+  } });
+  assert.equal(passing.status, 201);
+  const failing = await call(env, 'POST', '/v1/watchdog/runs', { body: {
+    id: 'watchdog-failure',
+    checked_at: '2020-01-01T00:01:00Z',
+    results: [{
+      surface_id: 'verdict-app', status: 'OPEN_RED', initial_status: 'OPEN_RED',
+      confirmation_status: 'OPEN_RED', failure_summary: 'HTTP 503',
+    }],
+  } });
+  assert.equal(failing.status, 201);
+
+  const res = await call(env, 'GET', '/v1/watchdog/status');
+  assert.equal(res.status, 200);
+  const { active_incidents, incidents, live, surfaces, total } = await body(res);
+  assert.equal(active_incidents.length, 1);
+  assert.deepEqual(incidents, active_incidents);
+  assert.equal(live, 1);
+  assert.equal(live, Object.values(surfaces).filter((surface) => surface?.status === 'PASS').length);
+  assert.equal(total, Object.keys(surfaces).length);
+  assert.ok(Object.values(surfaces).includes(null));
+});
+
 test('POST /v1/runs scrubs, stores, indexes in FTS5, and is idempotent', async () => {
   const env = makeEnv();
   const gh = fakeGh();

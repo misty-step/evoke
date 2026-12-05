@@ -4,10 +4,11 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
+import { runInNewContext } from 'node:vm';
 import { isolatedEnv, runCli } from './helpers/cli.mjs';
 import { startEdge } from './helpers/edge.mjs';
 import { CLIENT_ID, CLIENT_SECRET, RELEASE, startLiveSite } from './helpers/live-site.mjs';
-import { parseVerifyLiveArgs } from '../src/verify-live.mjs';
+import { inspectLandmark, installRouting, parseVerifyLiveArgs } from '../src/verify-live.mjs';
 
 test('canonical registry holds all nine surfaces and a full sweep checks both viewports', () => {
   const { surfaces, mobile } = parseVerifyLiveArgs(['--all']);
@@ -17,8 +18,77 @@ test('canonical registry holds all nine surfaces and a full sweep checks both vi
     'mirari-public', 'spellbook-public', 'auth-public', 'mistystep-public',
   ]);
   assert.deepEqual(surfaces[1].accessScopedPaths, ['/app', '/app/', '/api/']);
-  assert.equal(surfaces[7].extraChecks[0].path, '/.well-known/openid-configuration');
+  assert.equal(surfaces[7].extraChecks[0].path, '/api/auth/.well-known/openid-configuration');
   assert.throws(() => parseVerifyLiveArgs(['--all', '--url', 'http://localhost']), /choose one/);
+});
+
+test('authenticated routing removes HTTP/2 pseudo-headers before fetching', async () => {
+  const url = 'https://verdict.example/app';
+  const auth = { 'cf-access-client-id': CLIENT_ID, 'cf-access-client-secret': CLIENT_SECRET };
+  const surface = { url, auth: 'cloudflare-access', accessScopedPaths: ['/app'] };
+  const response = { dispose: async () => {} };
+  let fetched;
+  const route = {
+    request: () => ({
+      url: () => url, resourceType: () => 'document',
+      allHeaders: async () => ({
+        ':authority': 'verdict.example', ':method': 'GET', ':path': '/app', ':scheme': 'https',
+        accept: 'text/html',
+      }),
+    }),
+    fetch: async (options) => { fetched = options; return response; },
+    fulfill: async (options) => assert.equal(options.response, response),
+  };
+  await installRouting({ route: async (_pattern, handler) => handler(route) }, surface, auth,
+    (_kind, message) => assert.fail(message));
+  assert.deepEqual(fetched.headers, { accept: 'text/html', ...auth });
+  assert.equal(fetched.maxRedirects, 0);
+});
+
+test('landmark inspection ignores deferred off-screen lazy images and flags broken images', () => {
+  const image = (src, loading, top, complete) => ({
+    src, loading, complete, naturalWidth: 0,
+    checkVisibility: () => true,
+    getBoundingClientRect: () => ({ top, width: 30, height: 30 }),
+  });
+  const reading = runInNewContext(`(${inspectLandmark})({ selector: 'main', viewportWidth: 800 })`, {
+    innerWidth: 800,
+    window: { innerHeight: 600 },
+    document: {
+      querySelector: () => null,
+      documentElement: { scrollWidth: 800 },
+      images: [
+        image('/deferred.webp', 'lazy', 600, false),
+        image('/eager.webp', 'eager', 600, false),
+        image('/in-viewport.webp', 'lazy', 599, false),
+        image('/broken.webp', 'lazy', 600, true),
+      ],
+    },
+  });
+  assert.deepEqual(Array.from(reading.badImages), ['/eager.webp', '/in-viewport.webp', '/broken.webp']);
+});
+
+test('Chrome allows the Access actor ID but blocks screenshot capture for a reflected secret in an iframe', { timeout: 25_000 }, async (t) => {
+  const site = await startLiveSite();
+  const dir = await mkdtemp(join(tmpdir(), 'evoke-verify-access-'));
+  t.after(() => Promise.all([site.close(), rm(dir, { recursive: true, force: true })]));
+  site.state.broken = false;
+  const env = isolatedEnv({ CF_ACCESS_CLIENT_ID: CLIENT_ID, CF_ACCESS_CLIENT_SECRET: CLIENT_SECRET });
+  const args = ['verify-live', '--url', site.url + '/app', '--auth', 'cloudflare-access', '--json'];
+
+  site.state.mode = 'actor';
+  const actor = await runCli([...args, '--out', join(dir, 'actor')], env);
+  assert.equal(actor.code, 0, actor.stdout + actor.stderr);
+  assert.deepEqual(actor.json.results[0].screenshots, ['custom-desktop.png']);
+
+  site.state.mode = 'reflected-secret';
+  const out = join(dir, 'secret');
+  const reflected = await runCli([...args, '--out', out], env);
+  assert.equal(reflected.code, 3, reflected.stdout + reflected.stderr);
+  assert.equal(reflected.json.overall_status, 'BLIND_CREDENTIAL');
+  assert.match(reflected.stdout, /Access credential reflected in the document/);
+  assert.deepEqual(reflected.json.results[0].screenshots, []);
+  await assert.rejects(readFile(join(out, 'custom-desktop.png')), { code: 'ENOENT' });
 });
 
 test('real Chrome catches the Verdict module 401 and blank main, then passes the repaired surface', { timeout: 45_000 }, async (t) => {

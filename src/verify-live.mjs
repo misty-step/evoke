@@ -148,7 +148,7 @@ function endpointError(error, path, kind, add) {
   add(kind, `${path} could not be reached (${code})`, 'RUNNER_ERROR');
 }
 
-function inspectLandmark({ selector, minText, minChildren, viewportWidth }) {
+export function inspectLandmark({ selector, minText, minChildren, viewportWidth }) {
   const visible = (el) => {
     if (!el?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
     const rect = el.getBoundingClientRect();
@@ -174,7 +174,12 @@ function inspectLandmark({ selector, minText, minChildren, viewportWidth }) {
     height: landmark?.getBoundingClientRect().height ?? 0,
     hydrated: text.length >= minText || children >= minChildren,
     found: Boolean(landmark),
-    badImages: [...document.images].filter((img) => visible(img) && (!img.complete || img.naturalWidth <= 0))
+    badImages: [...document.images].filter((img) => {
+      if (!visible(img) || (img.complete && img.naturalWidth > 0)) return false;
+      const deferred = img.loading === 'lazy' && img.getBoundingClientRect().top >= window.innerHeight
+        && !img.complete && img.naturalWidth === 0;
+      return !deferred;
+    })
       .map((img) => img.currentSrc || img.src),
     overflow: Math.max(document.documentElement.scrollWidth, document.body?.scrollWidth ?? 0) - Math.min(innerWidth, viewportWidth),
   };
@@ -227,7 +232,7 @@ function watchNetwork(page, surface, headers, add, clean) {
   return pending;
 }
 
-async function installRouting(page, surface, headers, add) {
+export async function installRouting(page, surface, headers, add) {
   await page.route('**/*', async (route) => {
     const request = route.request();
     const auth = scopedHeaders(surface, headers, request.url(), request.resourceType());
@@ -236,8 +241,11 @@ async function installRouting(page, surface, headers, add) {
     // Send one authenticated hop and let Chrome follow any redirect itself.
     let response;
     try {
+      const requestHeaders = Object.fromEntries(
+        Object.entries(await request.allHeaders()).filter(([name]) => !name.startsWith(':')),
+      );
       response = await route.fetch({
-        headers: { ...await request.allHeaders(), ...auth },
+        headers: { ...requestHeaders, ...auth },
         maxRedirects: 0, maxRetries: 0, timeout: TIMEOUT - 1_000,
       });
       await route.fulfill({ response });
@@ -254,7 +262,7 @@ async function settle(pending, probe) {
   const start = Date.now();
   let idleSince = start;
   let state;
-  while (Date.now() - start < 3_000) {
+  while (Date.now() - start < 8_000) {
     state = await probe();
     if (pending.size) idleSince = Date.now();
     if (state.hydrated && !state.badImages.length && Date.now() - idleSince >= 700) break;
@@ -314,7 +322,9 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
       if (pending.size) fail('network', 'Same-origin boot requests did not settle');
     }
     const filename = `${surface.id}-${viewport.name}.png`;
-    const secrets = Object.values(headers ?? {});
+    const secrets = Object.entries(headers ?? {})
+      .filter(([name]) => /secret|token|authorization/i.test(name))
+      .map(([, value]) => value);
     const documentFrames = page.frames().filter((frame) => !/^(?:about:blank|chrome-error:)/.test(frame.url()));
     const reflected = secrets.length && (await Promise.all(documentFrames.map((frame) => frame.content())))
       .some((html) => secrets.some((value) => html.includes(value)));
