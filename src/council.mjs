@@ -10,6 +10,9 @@ import { createBoat } from './boat.mjs';
 import { postRunRecord } from './run.mjs';
 import { request } from './api.mjs';
 import { flushOutbox } from './outbox.mjs';
+import { UsageError } from './errors.mjs';
+
+export { UsageError } from './errors.mjs';
 
 export const FRONTIER_EFFORT = 'high';
 
@@ -22,14 +25,6 @@ export const FRONTIER_SEATS = Object.freeze([
 export const CHAIRS = Object.freeze(['fable', 'astra']);
 
 const DOWNGRADE_FLAGS = new Set(['--model', '--models', '--effort', '--reasoning-effort', '--provider', '--seat', '--seats', '--tier', '--fast', '--cheap', '--chair-model']);
-
-export class UsageError extends Error {
-  constructor(message, details = {}) {
-    super(message);
-    this.name = 'UsageError';
-    this.details = details;
-  }
-}
 
 export function parseCouncilArgs(argv) {
   const opts = { question: null, chair: 'fable', dryRun: false, json: false };

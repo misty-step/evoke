@@ -52,5 +52,8 @@ export function loadConfig(env = process.env) {
     host: get('EVOKE_HOST', hostname().split('.')[0] || 'unknown'),
     stateDir: stateDir({ ...file, ...env }),
     timeoutMs: Number(get('EVOKE_HTTP_TIMEOUT_MS', '30000')),
+    verdictUrl: get('VERDICT_URL', '').trim().replace(/\/+$/, ''),
+    verdictClientId: get('CF_ACCESS_CLIENT_ID', ''),
+    verdictClientSecret: get('CF_ACCESS_CLIENT_SECRET', ''),
   };
 }

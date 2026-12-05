@@ -199,6 +199,7 @@ test('verifier dry run has exact command, profile metadata, and scoped Boat invo
     capabilities: VERIFIER.capabilities,
     mcps: [],
     env_keys: ['DISPLAY'],
+    run_kind: 'ops',
   });
   assert.deepEqual(plan.mcp_config, { mcpServers: {} });
   assert.equal(plan.steps[0], 'boat --no-update new --type default --environment default --ttl 1800 --json --no-env --env DISPLAY=<host-env> --file .evoke/run.sh=<script> --file .evoke/profile.json=<profile.json> --file .evoke/mcp.json=<mcp.json>');
@@ -319,7 +320,7 @@ test('Boat receives only scoped credentials; uploaded manifests and cloud Record
   assert.deepEqual(JSON.parse(row.meta_json), {
     resolved_ref: 'refs/heads/main', ref_type: 'branch', peeled: false, ttl: 2400, record: true,
     profile: 'ui-design', capabilities: { browser: true, write: true, deploy: false },
-    mcps: ['juice'], env_keys: ['DISPLAY', 'JUICE_API_KEY'], sandbox: r.json.meta.sandbox, collect_error: null,
+    mcps: ['juice'], env_keys: ['DISPLAY', 'JUICE_API_KEY'], run_kind: 'ops', sandbox: r.json.meta.sandbox, collect_error: null,
   });
   const readBlob = (key) => Buffer.from(edge.env.BLOBS.objects.get(key).bytes).toString('utf8');
   const readArtifact = (name) => readBlob(edge.env.DB.query('SELECT r2_key FROM artifacts WHERE filename = ?', name)[0].r2_key);
