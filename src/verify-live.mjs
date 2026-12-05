@@ -344,7 +344,8 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
     });
     const reached = response?.status() === 200 && finalUrl !== 'about:blank' && !accessLogin(finalUrl);
     const journeyPassed = reached && (surface.journey !== 'verdict-open-queue'
-      || await verifyVerdictJourney(page, surface.readySelector, pending, fail, () => mediaFailed));
+      || (new URL(finalUrl).origin === new URL(surface.url).origin
+        && await verifyVerdictJourney(page, surface.readySelector, pending, fail, () => mediaFailed)));
     if (journeyPassed) {
       const { found, height, hydrated, badImages, overflow } = surface.journey === 'verdict-open-queue'
         ? await takeReading() : await settle(pending, takeReading);
