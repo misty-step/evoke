@@ -276,13 +276,14 @@ test('Verdict retries navigation context errors and reports a back navigation ti
   };
   const passed = await verifyVerdictJourney(page, 'main', new Set(), (...failure) => failures.push(failure), () => false);
   assert.equal(passed, false);
-  assert.deepEqual(failures, [['journey', 'Verdict could not return to the open queue after the text duel']]);
+  assert.deepEqual(failures, [['journey', 'Verdict could not return to the open queue after the text deck']]);
 });
 
 test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pills, and broken arms', { timeout: 120_000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'evoke-verdict-journey-'));
   const requests = [];
   const duel = '/app/judge/duels/';
+  const initiative = '/app/judge/mirari-landing/';
   const svg = (right) => `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100">
     <rect width="160" height="100" fill="${right ? '#713cf0' : '#007a73'}"/>
     <text x="20" y="58" fill="white" font-size="24">${right ? 'Studio B' : 'Studio A'}</text>
@@ -296,30 +297,39 @@ test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pil
     ['pills', '', '<form aria-label="Taste signal"><input aria-label="Taste note"><div aria-label="Critique tags"><button class="taste-chip">Brand fit</button></div></form>', 'Critique tags'],
     ['broken', '', '', 'broken media'],
     ['http', '', '', 'HTTP 404 /api/media/http'],
+    ['initiative-clean', '', ''],
+    ['initiative-broken', '', '', 'broken media'],
   ];
   let fixture = cases[0];
   const server = createServer((req, res) => {
     requests.push([req.method, req.url]);
     const [mode, queue, judge] = fixture;
+    const focused = mode.startsWith('initiative-');
+    const textDeck = focused ? initiative + 'copy' : duel + 'text';
+    const visualDeck = focused ? initiative + 'default' : duel + 'visual';
     if (req.url === '/healthz') {
       return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, release: RELEASE }));
     }
     if (req.url.startsWith('/api/media/')) {
-      const body = mode === 'broken' && req.url.endsWith('/right') ? 'invalid SVG' : svg(req.url.endsWith('/right'));
+      const body = mode.endsWith('broken') && req.url.endsWith('/right') ? 'invalid SVG' : svg(req.url.endsWith('/right'));
       return res.writeHead(mode === 'http' ? 404 : 200, { 'content-type': 'image/svg+xml' }).end(body);
     }
     const asyncClick = mode === 'async'
       ? ' onclick="event.preventDefault(); const a = this; setTimeout(() => location.href = a.href, 95)"' : '';
     const card = (id) => `<article data-deck="duel/${id}"><a class="deck-link" href="${duel}${id}"${asyncClick}>Open ${id} duel</a></article>`;
+    const cards = focused
+      ? `<article class="deck-card" data-deck="mirari-landing/copy"><a href="${textDeck}">Judge copy →</a></article>
+         <article class="deck-card" data-deck="mirari-landing/default"><a class="deck-link" href="${visualDeck}">Judge →</a></article>`
+      : card('text') + card('visual');
     const image = (side) => `<article data-side="${side}"><img width="160" height="100" src="/api/media/${mode}/${side}" alt="${side} design"></article>`;
-    const stage = req.url === duel + 'text'
+    const stage = req.url === textDeck
       ? '<article data-side="left">Left copy</article><article data-side="right">Right copy</article>'
       : image('left') + image('right');
     const page = req.url === '/app'
       ? `<section class="queue" aria-busy="true">Loading your decks…</section><script>
-          setTimeout(() => { document.querySelector('.queue').outerHTML = ${JSON.stringify(queue + card('text') + card('visual'))}; }, 250);
+          setTimeout(() => { document.querySelector('.queue').outerHTML = ${JSON.stringify(queue + cards)}; }, 250);
         </script>`
-      : `<section class="judge"><h1>Which design works better?</h1><div id="stage">${stage}</div>${req.url.endsWith('/visual') ? judge : ''}</section>`;
+      : `<section class="judge"><h1>Which design works better?</h1><div id="stage">${stage}</div>${req.url === visualDeck ? judge : ''}</section>`;
     res.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><meta name="viewport" content="width=device-width"><main style="min-height:180px">${page}</main>`);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -331,7 +341,8 @@ test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pil
     const [mode, , , diagnostic] = scenario;
     await t.test(mode, async () => {
       requests.length = 0;
-      const registered = mode === 'clean' || mode === 'result';
+      const focused = mode.startsWith('initiative-');
+      const registered = mode === 'clean' || mode === 'result' || focused;
       const args = registered ? ['--surface', 'verdict-app', '--url', url]
         : ['--url', url, '--journey', 'verdict-open-queue'];
       const run = await runCli(['verify-live', ...args, '--json', '--out', join(dir, mode),
@@ -342,11 +353,20 @@ test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pil
       const failures = report.results[0].failures.map(({ message }) => message).join('\n');
       if (diagnostic) assert.ok(failures.includes(diagnostic), failures);
       if (mode === 'json') assert.match(failures, /runner exitCode JSON[\s\S]*runner exit JSON/);
+      if (focused) {
+        const judgePaths = requests.map(([, path]) => path).filter((path) => path.startsWith('/app/judge/'));
+        assert.deepEqual(judgePaths, [initiative + 'copy', initiative + 'default']);
+      }
       if (!diagnostic) {
         assert.deepEqual(report.results[0].screenshots, registered
-          ? ['verdict-app-desktop.png', 'verdict-app-mobile.png'] : ['custom-desktop.png']);
-        assert.ok(requests.some(([, path]) => path === duel + 'text'));
-        assert.ok(requests.some(([, path]) => path === duel + 'visual'));
+          ? ['verdict-app-desktop.png', ...(mode === 'clean' ? ['verdict-app-mobile.png'] : [])] : ['custom-desktop.png']);
+        for (const screenshot of report.results[0].screenshots) {
+          assert.ok((await readFile(join(dir, mode, screenshot))).length > 0);
+        }
+        if (!focused) {
+          assert.ok(requests.some(([, path]) => path === duel + 'text'));
+          assert.ok(requests.some(([, path]) => path === duel + 'visual'));
+        }
         assert.ok(requests.some(([, path]) => path === `/api/media/${mode}/right`));
         assert.ok(requests.every(([method]) => method === 'GET'));
       }
