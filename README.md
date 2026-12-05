@@ -37,9 +37,10 @@ evoke run acme/example@v1.0 --record --seat fable --skills tdd -- npm test
 evoke run acme/example@main --prompt task.md --stage ./fixtures -- 'ls "$EVOKE_STAGE_DIR"; cat "$EVOKE_PROMPT_FILE"'
 evoke put demo.mp4 --run run_0mx9drgiq536890fb80f14022 --kind video
 
-# 2. Query the Record read-only from any host or VM, and ship transcripts.
+# 2. Query the Record read-only from any host or VM, ship transcripts, archive notes.
 evoke sql "SELECT run_id, exit_code, evidence_status FROM runs WHERE repo = 'acme/example' LIMIT 5"
 evoke sync server --once
+evoke import ~/notes/decisions --source decisions --tag adr --dry-run
 
 # 3. Read the edge event bus from a cursor, then acknowledge.
 evoke events --since 0 --type feedback.created --json
@@ -141,6 +142,13 @@ The seats are a frozen constant in [`src/council.mjs`](src/council.mjs): `claude
 
 Use `evoke twincast` for builds. State a hypothesis, name one factor with `--vary skill|mcp|model|effort|prompt`, and supply `--control` and `--treatment` specs. Each spec can be a scalar for the varied factor, comma-separated key-value pairs such as `seat=claude-opus-5-5,skills=animate`, or a JSON object such as `{"model":"gpt-6.2-sol","skill":["animate"]}`. The command after `--` and shared flags such as `--seat`, `--skills`, `--mcp`, and `--profile` apply to both arms. Arm specs can override factor values. Identical arms, multiple differences, or a mismatch with `--vary` exit 2 before a VM boots.
 
+With `--vary prompt`, an arm value of `@path/to/file.md` reads the prompt from that file (scrubbed, like `evoke run --prompt`) and ships its contents to the VM as `$EVOKE_PROMPT_FILE`. A bare value that is the path of an existing `.md`, `.markdown`, or `.txt` file is read the same way. Any other value is a literal inline prompt. A missing or empty `@file` exits 2. The dry-run plan shows each arm's scrubbed prompt text and lists the source files under `prompt_files`.
+
+```sh
+evoke twincast --repo acme/example@main --hypothesis "A structured brief yields a clearer result" \
+  --vary prompt --control @prompts/structured.md --treatment @prompts/dump.md --dry-run -- ./build.sh
+```
+
 Skills and MCP servers use the run engine's provisioning. `--vary mcp` requires `--profile`, including for dry runs. The command can read `$EVOKE_MODEL` (also `$EVOKE_SEAT`), `$EVOKE_EFFORT`, or the inline arm prompt via `$EVOKE_PROMPT_FILE`. `--record` collects evidence from `$EVOKE_OUT`. The two arms run in parallel on separate VMs from a single resolved `base_sha`. Both build records carry the `duel_id`, hypothesis, varied factor, and effective factor values.
 
 `--judge` accepts `human` (default), `frontier`, `verdict:human`, or `verdict:frontier`. With `VERDICT_URL` configured, Evoke submits plain-text results to `POST /api/duels`. Verdict assigns the slots visible to judges. Evoke saves its salted A/B mapping locally under `$EVOKE_STATE_DIR/duels`. The JSON summary and the Record's `duel.completed` event carry the experiment, run and evidence references, and registration status. An unset URL reports `unwired`. A retryable failure reports `queued` and can be retried with `evoke outbox --flush`. A permanent HTTP rejection reports `rejected`. Registration status leaves the arm exit codes intact.
@@ -205,7 +213,42 @@ evoke sql "SELECT d.rule_id, d.rule_version, e.source, e.event_type, d.status
 - Advances the cursor **only after both requests are acknowledged**.
 - On failure, queues the unsent requests in the outbox, with the cursor move attached to the last one. The file is not re-read until that entry is delivered, so chunks are never skipped or duplicated.
 
-On macOS, [`scripts/install-desktop-sync.sh`](scripts/install-desktop-sync.sh) installs a LaunchAgent that runs `evoke sync desktop --once` every 5 minutes (`--print` to inspect, `--uninstall` to remove).
+#### One-line macOS log shipper
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/misty-step/evoke/main/scripts/install-mac-sync.sh | bash
+```
+
+[`scripts/install-mac-sync.sh`](scripts/install-mac-sync.sh) (also available as `evoke sync --install-mac`) is idempotent. Run it again to repair or restart the agent. It:
+
+1. Checks for `node` 22 or newer.
+2. Uses `evoke` from `PATH` or `~/.local/bin/evoke`. If neither exists, it links `~/.local/bin/evoke` to the checkout the script runs from. Otherwise it runs `npm install -g --prefix ~/.local github:misty-step/evoke`.
+3. Keeps an existing `~/.config/evoke/evoke.env` and tightens it to `0600`. If the file is missing, it writes one with mode `0600`. The token comes from `$EVOKE_API_TOKEN` or from a hidden prompt on `/dev/tty`. The token is never printed and never put in the plist.
+4. Writes `~/Library/LaunchAgents/io.mistystep.evoke-sync.plist`. The agent runs `evoke sync desktop --interval 60` with `KeepAlive`, `RunAtLoad`, and `ProcessType: Background`, and logs to `~/Library/Logs/evoke-sync.log`. The script restarts it with `launchctl bootout` and then `launchctl bootstrap gui/$(id -u)`. It also removes the older `io.mistystep.evoke.sync` agent, so transcripts are never shipped twice.
+
+`--dry-run` prints every step and the plist without changing anything, and it works on Linux too. `--print` prints only the plist. `--uninstall` unloads and removes the agent but keeps `evoke.env`. To review the script before running it, pipe it through `bash -s -- --dry-run`.
+
+The older [`scripts/install-desktop-sync.sh`](scripts/install-desktop-sync.sh) still installs a polling agent that runs `evoke sync desktop --once` every 5 minutes.
+
+### `evoke import`
+
+```sh
+evoke import <file|dir> --source <name> [--tag <tag>]... [--dry-run] [--json]
+```
+
+`evoke import` archives captures, decision logs, and notes into the Record so they are searchable next to runs and transcripts. It walks the path recursively and picks up `.md`, `.txt`, `.json`, and `.jsonl` files. It skips `.git` and `node_modules`, never follows symlinks, and skips files that are empty, binary (NUL bytes or invalid UTF-8), or larger than 10 MiB. Every file is handled like this:
+
+- The whole file is scrubbed with `src/scrub.mjs` before anything leaves the machine.
+- The scrubbed bytes go to `/v1/blobs`, which stores them by SHA-256.
+- The searchable text goes to `/v1/transcripts` with `harness = "import:<source>"` and `session_id = "import:<source>:<relpath>"`. Paths with characters the edge rejects are sanitized and get a hash suffix. `.jsonl` lines are turned into readable text. The text starts with `[import source=… path=… tags=…]`, so tags are searchable in `record_fts`.
+- `transcript_id` is derived from the source, the relative path, and the SHA-256 of the scrubbed content. Re-running an import is a no-op, and unchanged files are reported as `duplicate`. An edited file is imported as a new version. Changing only the tags does not re-import a file.
+
+The command prints a JSON summary with `files_scanned`, `files_imported`, `files_skipped` (and a `skipped` breakdown), `files_duplicate`, `files_queued`, `bytes_uploaded`, `redactions`, and a per-file list. `--dry-run` reads and scrubs every file but sends nothing, and it does not need a token. If the edge is unreachable, the unsent requests go to the outbox and the command exits 75.
+
+```sh
+evoke sql "SELECT source_path, length(content_text) FROM transcripts WHERE harness = 'import:decisions'"
+evoke sql "SELECT ref_id FROM record_fts WHERE record_fts MATCH 'sqlite' AND kind = 'transcript'"
+```
 
 ## The canonical scrubber
 

@@ -11,7 +11,8 @@
     "bin/",
     "src/",
     "examples/",
-    "scripts/install-desktop-sync.sh"
+    "scripts/install-desktop-sync.sh",
+    "scripts/install-mac-sync.sh"
   ],
   "engines": {
     "node": ">=22"
