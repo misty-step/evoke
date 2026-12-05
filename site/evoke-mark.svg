@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" color="#0562ef">
+  <defs>
+    <g id="spark" fill="currentColor">
+      <path d="M2 14h9L23 3h7L14 19H2z"/>
+      <path d="M2 21h13l5-5 10 13h-7l-6-8-4 4H2z" opacity=".72"/>
+    </g>
+  </defs>
+  <use href="#spark"/>
+</svg>

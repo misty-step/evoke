@@ -3,33 +3,34 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>evoke · run from a ref, record what it proves</title>
-  <meta name="description" content="evoke runs commands from an exact Git ref on a disposable VM, scrubs every byte that leaves it, and files the run in one queryable cloud Record.">
+  <title>Evoke · One commit. Two paths. Proof in hand.</title>
+  <meta name="description" content="Compare two approaches from the same commit with evoke twincast. Each runs in a clean sandbox and ships with verified evidence.">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#F4F5F6" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#10141C" media="(prefers-color-scheme: dark)">
-  <link rel="icon" type="image/svg+xml" href="logo-mark.svg">
+  <link rel="icon" type="image/svg+xml" href="evoke-mark.svg">
   <link rel="preload" href="fonts/instrument-serif-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="alternate" type="text/markdown" href="index.md" title="evoke (Markdown)">
   <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="app.css">
   <script src="app.js"></script>
+  <script type="module" src="twincast.js"></script>
 </head>
-<body>
+<body id="top">
   <a class="skip" href="#main">Skip to content</a>
 
   <header class="masthead">
     <div class="wrap masthead-row">
       <a class="lockup" href="/" aria-label="evoke home">
-        <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><polygon class="mark-slash-0" points="3.5,26 9.5,6 14.3,6 8.3,26"/><polygon class="mark-slash-1" points="11.3,26 17.3,6 22.1,6 16.1,26"/><polygon class="mark-slash-2" points="19.1,26 25.1,6 29.5,6 23.5,26"/></svg>
+        <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><use href="evoke-mark.svg#spark"/></svg>
         <span>evoke</span>
       </a>
       <nav class="nav" aria-label="Sections">
-        <a href="#verbs">Verbs</a>
-        <a href="#rules">Rules</a>
-        <a href="#architecture">Architecture</a>
-        <a href="#walkthrough">Walkthrough</a>
+        <a href="#verbs">Commands</a>
+        <a class="nav-detail" href="#rules">Rules</a>
+        <a class="nav-detail" href="#architecture">Architecture</a>
+        <a class="nav-detail" href="#walkthrough">Walkthrough</a>
         <a href="https://github.com/misty-step/evoke" target="_blank" rel="noopener noreferrer">GitHub</a>
       </nav>
       <button type="button" class="theme-toggle" data-choice="system" aria-label="Color theme: Auto, following the system. Switch to light." title="Theme: Auto">
@@ -42,12 +43,37 @@
 
   <main id="main">
     <section class="hero" aria-labelledby="thesis">
-      <div class="hero-copy">
-        <p class="eyebrow">evoke v0.1 · Misty Step</p>
-        <h1 id="thesis">Run from a ref.<br>Record what<br>it proves<span class="ms-stop">.</span></h1>
-        <p class="lede">evoke boots a disposable VM at an exact commit, scrubs every byte that leaves it, and files a SHA-256-verified run in one cloud Record you can query from anywhere.</p>
-        <div class="actions">
-          <a class="btn-primary" href="https://github.com/misty-step/evoke" target="_blank" rel="noopener noreferrer">View on GitHub<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 11 11 5M6 5h5v5"/></svg></a>
+      <div class="wrap hero-layout">
+        <div class="hero-copy">
+          <p class="eyebrow"><span aria-hidden="true"></span> evoke twincast</p>
+          <h1 id="thesis">One commit.<br>Two paths.<br><em>Proof in hand.</em></h1>
+          <p class="lede">Try two approaches from the same commit, each in a clean sandbox. See which works better with verified evidence attached to both runs.</p>
+          <a class="btn-primary" href="#verbs">Explore the commands <span aria-hidden="true">↓</span></a>
+        </div>
+
+        <figure class="twincast" aria-labelledby="twincast-title" aria-describedby="twincast-description">
+          <div class="twincast-head">
+            <figcaption id="twincast-title">Twincast in motion</figcaption>
+            <button type="button" class="motion-toggle" aria-label="Pause animation" title="Pause animation" hidden>
+              <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path class="pause-icon" d="M6 4v8m4-8v8"/>
+                <path class="play-icon" d="m6 4 6 4-6 4z"/>
+              </svg>
+            </button>
+          </div>
+          <div class="twincast-plot">
+            <canvas aria-hidden="true"></canvas>
+            <span class="run-label run-a" aria-hidden="true">Run A</span>
+            <span class="run-label run-b" aria-hidden="true">Run B</span>
+          </div>
+          <p class="visually-hidden" id="twincast-description">A single commit branches into two parallel runs in separate temporary sandboxes. Their evidence comes together for comparison.</p>
+          <div class="twincast-key" aria-hidden="true">
+            <span>One commit</span><span>Two clean sandboxes</span><span>Verified proof</span>
+          </div>
+        </figure>
+
+        <div class="hero-rail">
+          <span class="hero-meta">Open source <span aria-hidden="true">/</span> MIT license</span>
           <div class="install">
             <code id="cmd-install"><span class="prompt" aria-hidden="true">$ </span>npm install -g github:misty-step/evoke</code>
             <button type="button" class="copy-icon" data-copy="cmd-install" aria-label="Copy install command">
@@ -55,11 +81,16 @@
             </button>
           </div>
         </div>
-        <p class="hero-meta">Node 22+ · zero runtime dependencies · MIT</p>
       </div>
+    </section>
 
-      <div class="hero-plane">
-        <div class="stage" id="verbs" data-verb="run">
+    <section class="section commands" id="verbs" aria-labelledby="commands-title">
+      <div class="wrap commands-layout">
+        <div>
+          <h2 id="commands-title">From the command line<span class="ms-stop">.</span></h2>
+          <p class="section-lead">Pick a command to see what Evoke runs and what it records.</p>
+        </div>
+        <div class="stage" data-verb="run">
           <div class="stage-bar">
             <div class="verbs" role="tablist" aria-label="evoke verbs">
               <button type="button" role="tab" id="verb-run" data-verb="run" aria-controls="stage-panel" aria-selected="true"><span class="pre">evoke </span>run</button>
@@ -147,8 +178,8 @@
           </div>
         </div>
       </div>
-      <p class="status visually-hidden" role="status" aria-live="polite"></p>
     </section>
+    <p class="status visually-hidden" role="status" aria-live="polite"></p>
 
     <section class="section" aria-labelledby="guarantees-title">
       <div class="wrap">
@@ -312,7 +343,7 @@
     <section class="section" id="walkthrough" aria-labelledby="walkthrough-title">
       <div class="wrap">
       <h2 id="walkthrough-title">Walkthrough<span class="ms-stop">.</span></h2>
-      <p class="section-lead">A recorded pass over the hero stage: the <code>evoke run</code> pipeline, <code>evoke sql</code> and <code>evoke twincast</code>, a simulated push from event to recorded run, and the theme button cycling Auto, Light, and Dark.</p>
+      <p class="section-lead">See <code>evoke run</code>, <code>evoke sql</code>, and <code>evoke twincast</code> in action, then follow a simulated push from event to recorded run.</p>
       <figure class="video">
         <video controls playsinline muted preload="none" width="1440" height="900" poster="media/walkthrough.jpg">
           <source src="media/walkthrough.mp4" type="video/mp4">
@@ -324,14 +355,44 @@
   </main>
 
   <footer class="footer">
-    <div class="wrap footer-row">
-      <p>evoke v0.1 · MIT · <a href="https://mistystep.io/" target="_blank" rel="noopener noreferrer">Misty Step</a></p>
-      <p class="footer-links">
-        <a href="llms.txt">llms.txt</a>
-        <a href="index.md">index.md</a>
-        <a href="/healthz">healthz</a>
-        <a href="https://github.com/misty-step/evoke" target="_blank" rel="noopener noreferrer">Source</a>
-      </p>
+    <div class="wrap footer-layout">
+      <div class="footer-top">
+        <div class="footer-colophon">
+          <a class="footer-studio" href="https://mistystep.io/" target="_blank" rel="noopener noreferrer">
+            <img src="logo-mark.svg" alt="" width="24" height="24">
+            <span>Misty Step</span><span class="link-arrow" aria-hidden="true">↗</span>
+          </a>
+          <p>The sandboxes go.<br>The receipts stay.</p>
+        </div>
+        <div class="footer-nav">
+          <div>
+            <p class="footer-label">Explore</p>
+            <ul>
+              <li><a href="#verbs">Commands <span class="link-arrow" aria-hidden="true">↑</span></a></li>
+              <li><a href="#walkthrough">Walkthrough <span class="link-arrow" aria-hidden="true">↑</span></a></li>
+              <li><a href="https://github.com/misty-step/evoke" target="_blank" rel="noopener noreferrer">GitHub <span class="link-arrow" aria-hidden="true">↗</span></a></li>
+            </ul>
+          </div>
+          <div>
+            <p class="footer-label">Machine-readable</p>
+            <ul>
+              <li><a href="/index.md">Markdown <span class="link-arrow" aria-hidden="true">↗</span></a></li>
+              <li><a href="/llms.txt">llms.txt <span class="link-arrow" aria-hidden="true">↗</span></a></li>
+              <li><a href="/healthz">Health check <span class="link-arrow" aria-hidden="true">↗</span></a></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="footer-art" aria-hidden="true">
+        <div class="footer-wordmark">evoke<span>.</span></div>
+        <div class="footer-emblem"><svg viewBox="0 0 32 32" focusable="false"><use href="evoke-mark.svg#spark"/></svg></div>
+      </div>
+
+      <div class="footer-bottom">
+        <p>Evoke <span aria-hidden="true">/</span> MIT license</p>
+        <a href="#top">Back to top <span class="link-arrow" aria-hidden="true">↑</span></a>
+      </div>
     </div>
   </footer>
 </body>

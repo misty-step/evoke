@@ -74,6 +74,24 @@
     render(readChoice());
   }
 
+  function setupMasthead() {
+    var masthead = document.querySelector('.masthead');
+    var hero = document.querySelector('.hero');
+    if (!masthead || !hero) return;
+
+    // Reveal the surface when the bar reaches the far edge of the hero.
+    var observer;
+    new ResizeObserver(function () {
+      if (observer) observer.disconnect();
+      observer = new IntersectionObserver(function (entries) {
+        var entry = entries[0];
+        masthead.toggleAttribute('data-scrolled',
+          !entry.isIntersecting && entry.boundingClientRect.bottom <= entry.rootBounds.top);
+      }, { rootMargin: '-' + masthead.offsetHeight + 'px 0px 0px 0px' });
+      observer.observe(hero);
+    }).observe(masthead);
+  }
+
   // ------------------------------------------------------------ stage
 
   // Each verb is a script of steps. A step may light one pipeline node
@@ -164,40 +182,29 @@
       ]
     },
     twincast: {
-      cmd: 'evoke twincast --repo acme/example@v1.0 --vary skills --a \'cmd=npm test,skills=tdd\' --b \'cmd=npm test,skills=tdd-v2\' --dry-run --json',
+      cmd: 'evoke twincast --repo acme/example@v1.0 --hypothesis "A second test strategy catches more failures" --vary skill --control tdd --treatment tdd-v2 --dry-run --json -- npm test',
       err: ['run'],
-      done: 'evoke twincast · one base_sha · diff_count 1',
+      done: 'evoke twincast · one commit · one factor changed',
       steps: [
-        { node: 0, note: 'one base_sha for both arms', lines: [
+        { node: 0, note: 'one commit for both runs', lines: [
           '{',
-          '  "duel_id": "duel_0mx9mr0yl1cf1cbfda97d5a87",',
+          '  "dry_run": true,',
           '  "repo": "acme/example@v1.0",',
-          '  "base_sha": "7326fa93ed019628549b3099de4d1363f0f1af7c",',
-          '  "resolved_ref": "refs/tags/v1.0",'
+          '  "base_sha": "7326fa93ed019628549b3099de4d1363f0f1af7c",'
         ] },
-        { node: 1, note: 'two blind arms, two disposable VMs', lines: [
-          '  "vary": "skills", "diff_count": 1,',
+        { node: 1, note: 'two runs planned in clean sandboxes', lines: [
+          '  "vary": "skill", "diff_count": 1,',
           '  "arms": {',
-          '    "a": { "cmd": "npm test", "skills": ["tdd"] },',
-          '    "b": { "cmd": "npm test", "skills": ["tdd-v2"] }',
+          '    "control": { "skill": ["tdd"] },',
+          '    "treatment": { "skill": ["tdd-v2"] }',
           '  },'
         ] },
-        { node: 2, note: 'outputs blinded as X and Y', lines: [
-          '  "judge": "human",',
-          '  "blind_commitment": "81454ac5682b75118e8f…",'
-        ] },
-        { node: 3, note: 'both arms recorded as evidence', lines: [
-          '  "steps": [ …, "POST /v1/runs x2 (kind duel_arm)",'
-        ] },
-        { node: 4, note: 'judged blind by verdict', lines: [
-          '    "judge: human via verdict, on blinded outputs X/Y" ]',
+        { node: 4, note: 'both records share one comparison ID', lines: [
+          '  "steps": [',
+          '    "Run both arms in parallel in separate VMs.",',
+          '    "Record both runs with the shared duel_id."',
+          '  ]',
           '}'
-        ] },
-        { note: 'twincast varies exactly one factor', lines: [
-          '',
-          '$ evoke twincast … --b \'cmd=npm run lint,skills=tdd-v2\'',
-          '✕ arms differ on 2 factors (cmd, skills);',
-          '  a twincast needs diff_count == 1 · exit 2'
         ] }
       ]
     },
@@ -506,6 +513,7 @@
   function init() {
     status = document.querySelector('.status');
     setupTheme();
+    setupMasthead();
     setupStage();
     setupCopy();
   }
