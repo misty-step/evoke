@@ -134,13 +134,15 @@ export function createBoat(cfg) {
   const base = ['--no-update'];
   return {
     /** Argument vector for sandbox creation (also shown by --dry-run). */
-    newArgs({ ttl, files = [] }) {
+    newArgs({ ttl, files = [], scoped = false, env = {} }) {
       const args = [...base, 'new', '--type', cfg.boatType || 'default', '--environment', cfg.boatEnvironment || 'default', '--ttl', String(ttl), '--json'];
+      if (scoped) args.push('--no-env');
+      for (const [key, value] of Object.entries(env)) args.push('--env', `${key}=${value}`);
       for (const f of files) args.push('--file', `${f.remote}=${f.local}`);
       return args;
     },
-    async create({ ttl, files = [] }) {
-      const res = await runProcess(bin, this.newArgs({ ttl, files }));
+    async create(opts) {
+      const res = await runProcess(bin, this.newArgs(opts));
       if (res.code !== 0) throw new Error(`boat new failed (${res.code}): ${res.stderr.trim().split('\n').pop() || res.stdout.trim()}`);
       const id = extractSandboxId(res.stdout);
       if (!id) throw new Error('boat new returned no sandbox id');

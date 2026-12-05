@@ -11,16 +11,25 @@ import { parseSyncArgs, runSync } from './sync.mjs';
 import { readFileSync } from 'node:fs';
 import { sha256Hex } from './hash.mjs';
 import { RULE_SOURCES, RulesError, parseRulesDocument, ruleFromFlags } from './rules.mjs';
+import { getProfile, loadProfiles, ProfileError } from './profiles.mjs';
 
 export const VERSION = '0.1.0';
 
 const HELP = `evoke ${VERSION} - self-recording execution and a universal cloud Record
 
 Usage:
-  evoke run <owner/repo@ref> [--seat <name>] [--skills <a,b>] [--prompt <file>] [--stage <dir>] [--record]
-            [--ttl <sec>] [--dry-run] [--json] -- <cmd...>
+  evoke run <owner/repo@ref> [--profile <name>] [--profiles-file <file>] [--skills <a,b>]
+            [--mcp <a,b>] [--env <KEY>]... [--seat <name>] [--prompt <file>] [--stage <dir>]
+            [--record] [--ttl <sec>] [--dry-run] [--json] -- <cmd...>
+      --profile <name>  provision the profile's skills, MCP servers, and allowed host variables
+      --env <KEY>       select an allowed host variable (repeat to select multiple)
+      --profile <name>  select task skills, MCP servers, allowed environment keys, and default TTL
+      --mcp <a,b>      add named MCP servers to the selected profile
+      --env <KEY>      forward only requested keys from the profile's allowlist
       --prompt <file>  upload <file> (scrubbed) to the VM as $EVOKE_PROMPT_FILE
       --stage <dir>    tar <dir> (max 32 MiB gzipped) and unpack it in the VM at $EVOKE_STAGE_DIR
+  evoke profiles list [--profiles-file <file>] [--json]
+  evoke profiles show <name> [--profiles-file <file>] [--json]
   evoke put <file> [--run <id>] [--kind video|screenshot|log|blob] [--json]
   evoke sql "<SELECT ...>" [--json | --table]
   evoke events [--since <cursor>] [--type <type>] [--limit <n>] [--ack <id>] [--json]
@@ -208,6 +217,35 @@ function emitJson(io, value) {
   io.out(`${JSON.stringify(value, null, 2)}\n`);
 }
 
+function runProfiles(argv, env, io) {
+  const [action, ...flags] = argv;
+  const usage = 'usage: evoke profiles list | show <name> [--profiles-file <file>] [--json]';
+  let name;
+  let file;
+  let json = false;
+  for (let i = 0; i < flags.length; i += 1) {
+    const arg = flags[i];
+    if (arg === '--json') json = true;
+    else if (arg === '--profiles-file') {
+      file = flags[++i];
+      if (!file || file.startsWith('--')) throw new ProfileError('--profiles-file needs a value');
+    } else if (action === 'show' && name === undefined && !arg.startsWith('-')) name = arg;
+    else throw new ProfileError(usage);
+  }
+  if (action !== 'list' && (action !== 'show' || !name)) throw new ProfileError(usage);
+  const { profiles } = loadProfiles({ file, env });
+  if (action === 'list') {
+    const names = [...profiles.keys()].sort();
+    if (json) emitJson(io, names);
+    else io.out(names.join('\n') + '\n');
+    return 0;
+  }
+  const profile = getProfile(profiles, name);
+  if (json) emitJson(io, profile);
+  else io.out(formatTable(['field', 'value'], Object.entries(profile).map(([field, value]) => [field, JSON.stringify(value)])));
+  return 0;
+}
+
 /** Run the CLI; returns the process exit code. */
 export async function main(argv, { env = process.env, io = stdio } = {}) {
   const [verb, ...rest] = argv;
@@ -227,10 +265,12 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
         return 0;
       case 'run': {
         const opts = parseRunArgs(rest);
-        const { exitCode, record, ack } = await executeRun(cfg, opts, io);
+        const { exitCode, record, ack } = await executeRun(cfg, opts, io, env);
         if (opts.json || opts.dryRun) emitJson(io, opts.dryRun ? record : { ...record, output_text: undefined, ack: ack?.acked ?? false, queued: ack?.queued ?? null });
         return exitCode;
       }
+      case 'profiles':
+        return runProfiles(rest, env, io);
       case 'put': {
         const opts = parsePutArgs(rest);
         const res = await putFile(cfg, opts);
@@ -303,7 +343,7 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
         throw new UsageError(`unknown command "${verb}". Run "evoke help".`);
     }
   } catch (err) {
-    const code = err instanceof UsageError || err instanceof RulesError || /^(usage|unknown flag|unexpected argument|invalid|missing command|--)/.test(err.message) ? 2 : 1;
+    const code = err instanceof UsageError || err instanceof RulesError || err instanceof ProfileError || /^(usage|unknown flag|unexpected argument|invalid|missing command|--)/.test(err.message) ? 2 : 1;
     if (wantsJson) emitJson(io, { ok: false, error: err.message, ...(err.details || {}) });
     else io.err(`evoke: ${err.message}\n`);
     return code;

@@ -3,13 +3,13 @@
 // Contract:
 //   1. Start strictly from a remote ref; base_sha is a peeled commit SHA.
 //   2. Boot a disposable VM with an explicit TTL; clone exactly base_sha there.
-//   3. Inject only non-secret run metadata (EVOKE_RUN_ID, EVOKE_BASE_SHA, ...).
+//   3. Inject run metadata and only the task credentials allowed by its profile.
 //   4. Scrub every byte that leaves the VM through src/scrub.mjs.
 //   5. POST the immutable run record and wait for a 200/201 ACK *before* the VM
 //      is deleted; if the edge is unreachable the record lands in the durable
 //      local outbox instead. The VM is always torn down in `finally`.
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, relative, resolve as resolvePath, extname } from 'node:path';
 import { scrub, isTextLike } from './scrub.mjs';
@@ -18,6 +18,7 @@ import { request } from './api.mjs';
 import { enqueue, flushOutbox } from './outbox.mjs';
 import { parseRepoSpec, repoUrl, resolveRemoteRef } from './git.mjs';
 import { createBoat, runProcess, PULL_CHUNK_BYTES } from './boat.mjs';
+import { ProfileError, resolveRunProfile } from './profiles.mjs';
 
 export const EVIDENCE = Object.freeze(['verified', 'unverified', 'failed', 'none']);
 export const ARTIFACT_KINDS = Object.freeze(['video', 'screenshot', 'log', 'blob']);
@@ -64,21 +65,31 @@ export function guessKind(filename) {
  * Resolve skill names to files and hash them. A referenced skill that cannot
  * be found fails the run: an unprovable skill set is not a recordable run.
  */
-export async function hashSkills(names, skillsDir) {
-  const out = [];
-  for (const name of names) {
+export async function hashSkills(names, skillsDir, optional = []) {
+  const required = new Set(names);
+  const out = new Map();
+  for (const name of new Set([...names, ...optional])) {
     const candidates = existsSync(name) && statSync(name).isFile()
       ? [name]
       : [join(skillsDir, name, 'SKILL.md'), join(skillsDir, `${name}.md`), join(skillsDir, name)];
     const file = candidates.find((p) => existsSync(p) && statSync(p).isFile());
-    if (!file) throw new Error(`skill "${name}" not found (looked in ${skillsDir})`);
+    if (!file) {
+      if (required.has(name)) throw new Error(`skill "${name}" not found (looked in ${skillsDir})`);
+      continue;
+    }
+    const skillName = basename(name).replace(/\.md$/, '');
+    const existing = out.get(skillName);
+    if (existing) {
+      if (realpathSync(file) !== realpathSync(existing.file)) throw new Error(`multiple skill files resolve to "${skillName}"`);
+      continue;
+    }
     const content = readFileSync(file);
-    out.push({ name: basename(name).replace(/\.md$/, ''), file, sha256: await sha256Hex(content), bytes: content.length, content });
+    out.set(skillName, { name: skillName, file, sha256: await sha256Hex(content), bytes: content.length, content });
   }
-  return out;
+  return [...out.values()];
 }
 
-export function buildRunScript({ runId, repo, url, baseSha, ref, seat, command, record, outDir, duelId, prompt, stage }) {
+export function buildRunScript({ runId, repo, url, baseSha, ref, seat, command, record, outDir, duelId, prompt, stage, profile }) {
   const env = {
     EVOKE_RUN_ID: runId,
     EVOKE_REPO: repo,
@@ -90,8 +101,12 @@ export function buildRunScript({ runId, repo, url, baseSha, ref, seat, command, 
   };
   if (prompt) env.EVOKE_PROMPT_FILE = '$HOME/.evoke/prompt.md';
   if (stage) env.EVOKE_STAGE_DIR = '$HOME/.evoke/stage';
+  if (profile) {
+    env.EVOKE_PROFILE_FILE = '$HOME/.evoke/profile.json';
+    env.EVOKE_MCP_FILE = '$HOME/.evoke/mcp.json';
+  }
   if (record) env.EVOKE_OUT = outDir;
-  const homeRelative = new Set(['EVOKE_SKILLS_DIR', 'EVOKE_PROMPT_FILE', 'EVOKE_STAGE_DIR']);
+  const homeRelative = new Set(['EVOKE_SKILLS_DIR', 'EVOKE_PROMPT_FILE', 'EVOKE_STAGE_DIR', 'EVOKE_PROFILE_FILE', 'EVOKE_MCP_FILE']);
   const exports = Object.entries(env)
     .map(([k, v]) => (homeRelative.has(k) ? `export ${k}="${v}"` : `export ${k}=${shellQuote(v)}`))
     .join('\n');
@@ -118,8 +133,9 @@ export function buildRunScript({ runId, repo, url, baseSha, ref, seat, command, 
 
 /** Line-buffered scrubber for live terminal output (records are scrubbed whole). */
 export class LineScrubber {
-  constructor(write) {
+  constructor(write, redact = scrub) {
     this.write = write;
+    this.redact = redact;
     this.buf = '';
     this.inPem = false;
   }
@@ -139,7 +155,7 @@ export class LineScrubber {
     }
     if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY/.test(line) && !/-----END/.test(line)) this.inPem = true;
     const nl = line.endsWith('\n') ? '\n' : '';
-    this.write(scrub(nl ? line.slice(0, -1) : line).text + nl);
+    this.write(this.redact(nl ? line.slice(0, -1) : line).text + nl);
   }
   end() {
     if (this.buf) this.emit(this.buf);
@@ -175,12 +191,12 @@ function capTranscript(text) {
  * scrubbed first, so the hash covers exactly the stored (scrubbed) bytes.
  * On a retryable failure the upload is queued in the outbox.
  */
-export async function uploadBlob(cfg, { bytes, filename, kind, contentType, runId }) {
+export async function uploadBlob(cfg, { bytes, filename, kind, contentType, runId, redact = scrub }) {
   let body = Buffer.from(bytes);
   let redactions = 0;
   const ct = contentType || guessContentType(filename);
   if (isTextLike(ct, filename)) {
-    const r = scrub(body.toString('utf8'));
+    const r = redact(body.toString('utf8'));
     body = Buffer.from(r.text, 'utf8');
     redactions = r.redactions;
   }
@@ -292,15 +308,21 @@ export function parseRunArgs(argv) {
   const dd = argv.indexOf('--');
   const flags = dd === -1 ? argv : argv.slice(0, dd);
   const cmd = dd === -1 ? [] : argv.slice(dd + 1);
-  const opts = { record: false, dryRun: false, json: false, ttl: 3600, skills: [], seat: null, spec: null, prompt: null, promptFile: null, stage: null, cmd };
+  const opts = { record: false, dryRun: false, json: false, ttl: null, skills: [], mcps: [], envKeys: [], profile: null, profilesFile: null, seat: null, spec: null, prompt: null, promptFile: null, stage: null, cmd };
   for (let i = 0; i < flags.length; i += 1) {
     const a = flags[i];
     const val = () => {
-      if (i + 1 >= flags.length) throw new Error(`${a} needs a value`);
+      if (!flags[i + 1] || flags[i + 1].startsWith('--')) throw new Error(`${a} needs a value`);
       return flags[++i];
     };
+    const names = () => val().split(',').map((s) => s.trim()).filter(Boolean);
     if (a === '--seat') opts.seat = val();
-    else if (a === '--skills') opts.skills = val().split(',').map((s) => s.trim()).filter(Boolean);
+    else if (a === '--skills') opts.skills.push(...names());
+    else if (a === '--mcp') opts.mcps.push(...names());
+    else if (a === '--profile') opts.profile = val();
+    else if (a === '--profiles-file') opts.profilesFile = val();
+    else if (a === '--env') opts.envKeys.push(val());
+    else if (a.startsWith('--env=')) throw new ProfileError('--env expects a variable NAME from the profile env_allowlist');
     else if (a === '--record') opts.record = true;
     else if (a === '--prompt') opts.promptFile = val();
     else if (a === '--stage') opts.stage = val();
@@ -313,20 +335,64 @@ export function parseRunArgs(argv) {
   }
   if (!opts.spec) throw new Error('usage: evoke run <owner/repo@ref> [flags] -- <cmd...>');
   if (cmd.length === 0) throw new Error('missing command: evoke run <owner/repo@ref> -- <cmd...>');
-  if (!Number.isInteger(opts.ttl) || opts.ttl < 60 || opts.ttl > 86_400) throw new Error('--ttl must be an integer between 60 and 86400 seconds');
+  if (opts.ttl !== null && (!Number.isInteger(opts.ttl) || opts.ttl < 60 || opts.ttl > 86_400)) throw new Error('--ttl must be an integer between 60 and 86400 seconds');
   if (opts.seat && !/^[A-Za-z0-9_.:-]{1,64}$/.test(opts.seat)) throw new Error('--seat must be 1-64 chars of [A-Za-z0-9_.:-]');
   if (opts.promptFile !== null) opts.prompt = readPromptFile(opts.promptFile);
   if (opts.stage !== null) opts.stage = checkStageDir(opts.stage);
   return opts;
 }
 
+function scopedScrubber(profile, env) {
+  const values = profile.env_allowlist.filter((key) => key !== 'DISPLAY').map((key) => env[key] || '');
+  const parts = [...new Set(values.flatMap((value) => [value, ...value.split(/\r?\n/)]).filter(Boolean))];
+  if (!parts.length) return scrub;
+  const escaped = parts.sort((a, b) => b.length - a.length).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const pattern = new RegExp(escaped.join('|'), 'g');
+  return (text) => {
+    let matches = 0;
+    const clean = text.replace(pattern, () => {
+      matches += 1;
+      return '[REDACTED:profile_env]';
+    });
+    const result = scrub(clean);
+    return { ...result, redactions: result.redactions + matches };
+  };
+}
+
 /**
  * Execute one recorded run. `io` receives { out, err } writers.
  * Returns { exitCode, record, ack }.
  */
-export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) }) {
+export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.write(s), err: (s) => process.stderr.write(s) }, env = process.env) {
   const started = Date.now();
   const runId = opts.runId || newId('run');
+  const scoped = resolveRunProfile(opts, env);
+  const profile = scoped?.profile;
+  const ttl = opts.ttl ?? profile?.default_ttl ?? 3600;
+  const redact = profile ? scopedScrubber(profile, env) : scrub;
+  const skills = await hashSkills([...(profile?.skills || []), ...(opts.skills || [])], cfg.skillsDir, profile?.optional_skills);
+  const profileMeta = profile && {
+    profile: profile.name,
+    capabilities: profile.capabilities,
+    mcps: Object.keys(scoped.mcp.mcpServers),
+    env_keys: Object.keys(scoped.envValues),
+  };
+  const profileConfig = profile && {
+    name: profile.name,
+    skills: skills.map((skill) => skill.name),
+    mcps: profileMeta.mcps,
+    capabilities: profile.capabilities,
+    env_allowlist: profile.env_allowlist,
+    env_keys: profileMeta.env_keys,
+    default_ttl: profile.default_ttl,
+  };
+  if (profile) {
+    for (const { url, command, args } of Object.values(scoped.mcp.mcpServers)) {
+      if ([url, command, ...(args || [])].some((value) => value && redact(value).redactions)) {
+        throw new ProfileError('MCP configuration contains a credential; use environment variable references');
+      }
+    }
+  }
   let resolved = opts.resolved;
   let resolveError = null;
   if (!resolved) {
@@ -334,19 +400,37 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
       resolved = await resolveRemoteRef(opts.spec, { gitBase: cfg.gitBase });
     } catch (err) {
       // Real runs fail closed. A dry run reports the problem in its plan.
-      if (!opts.dryRun) throw err;
-      resolveError = err.message;
+      if (!opts.dryRun) {
+        if (profile) throw new Error(redact(err.message).text);
+        throw err;
+      }
+      resolveError = redact(err.message).text;
       const p = parseRepoSpec(opts.spec);
       resolved = { ...p, url: repoUrl(cfg.gitBase, p.owner, p.repo), base_sha: null, resolved_ref: null, ref_type: null, peeled: false };
     }
   }
   const repo = `${resolved.owner}/${resolved.repo}`;
-  const skills = await hashSkills(opts.skills, cfg.skillsDir);
   const command = commandString(opts.cmd);
+  const recordedCommand = redact(profile ? commandString(opts.cmd.map((arg) => redact(arg).text)) : command).text;
   const outDir = `/tmp/evoke-out/${runId}`;
   const boat = createBoat(cfg);
-  const script = buildRunScript({ runId, repo, url: resolved.url, baseSha: resolved.base_sha || '<unresolved>', ref: resolved.ref, seat: opts.seat, command, record: opts.record, outDir, duelId: opts.duelId, prompt: Boolean(opts.prompt), stage: Boolean(opts.stage) });
-  const promptText = opts.prompt ? scrub(opts.prompt).text : null;
+  const scriptArgs = { runId, repo, url: resolved.url, baseSha: resolved.base_sha || '<unresolved>', ref: resolved.ref, seat: opts.seat, command, record: opts.record, outDir, duelId: opts.duelId, prompt: Boolean(opts.prompt), stage: Boolean(opts.stage), profile: Boolean(profile) };
+  const script = buildRunScript(scriptArgs);
+  const promptText = opts.prompt ? redact(opts.prompt).text : null;
+  const runCommand = 'bash "$HOME/.evoke/run.sh"';
+  const uploads = [{ name: 'run.sh', remote: '.evoke/run.sh', content: script, placeholder: '<script>', mode: 0o700 }];
+  if (opts.stage) uploads.push({ name: 'stage.tar.gz', remote: '.evoke/stage.tar.gz', placeholder: '<stage.tar.gz>' });
+  if (promptText) uploads.push({ name: 'prompt.md', remote: '.evoke/prompt.md', content: promptText, placeholder: '<prompt>' });
+  if (profile) {
+    uploads.push(
+      { name: 'profile.json', remote: '.evoke/profile.json', content: JSON.stringify(profileConfig, null, 2) + '\n', placeholder: '<profile.json>' },
+      { name: 'mcp.json', remote: '.evoke/mcp.json', content: JSON.stringify(scoped.mcp, null, 2) + '\n', placeholder: '<mcp.json>' },
+    );
+  }
+  for (const skill of skills) {
+    const name = `skill-${skill.name}.md`;
+    uploads.push({ name, remote: `.evoke/skills/${skill.name}/SKILL.md`, content: skill.content, placeholder: `<${name}>` });
+  }
 
   const baseRecord = {
     run_id: runId,
@@ -354,7 +438,7 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
     repo,
     ref: resolved.ref,
     base_sha: resolved.base_sha,
-    command: scrub(command).text,
+    command: recordedCommand,
     seat: opts.seat || null,
     skill_hashes: Object.fromEntries(skills.map((s) => [s.name, s.sha256])),
     host: cfg.host,
@@ -364,10 +448,11 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
       resolved_ref: resolved.resolved_ref,
       ref_type: resolved.ref_type,
       peeled: resolved.peeled,
-      ttl: opts.ttl,
+      ttl,
       record: opts.record,
       ...(promptText ? { prompt_sha256: await sha256Hex(promptText) } : {}),
       ...(opts.meta || {}),
+      ...profileMeta,
     },
   };
 
@@ -376,17 +461,23 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
       dry_run: true,
       ...baseRecord,
       ...(resolveError ? { resolve_error: resolveError } : {}),
+      ...(profile ? { profile_config: profileConfig, mcp_config: scoped.mcp } : {}),
       skills: skills.map(({ name, file, sha256, bytes }) => ({ name, file: basename(file), sha256, bytes })),
       steps: [
-        ...(opts.stage ? [`tar -czf <stage.tar.gz> -C ${opts.stage} . (limit ${MAX_STAGE_BYTES} bytes)`] : []),
-        `boat ${boat.newArgs({ ttl: opts.ttl, files: [{ remote: '.evoke/run.sh', local: '<script>' }, ...(opts.stage ? [{ remote: '.evoke/stage.tar.gz', local: '<stage.tar.gz>' }] : []), ...(opts.prompt ? [{ remote: '.evoke/prompt.md', local: '<prompt>' }] : [])] }).join(' ')}`,
-        `boat --no-update exec <sandbox> --timeout 0 --stream -- bash -lc 'bash "$HOME/.evoke/run.sh"'`,
+        ...(opts.stage ? [`tar -czf <stage.tar.gz> -C ${redact(opts.stage).text} . (limit ${MAX_STAGE_BYTES} bytes)`] : []),
+        `boat ${boat.newArgs({
+          ttl,
+          scoped: Boolean(profile),
+          env: Object.fromEntries((profileMeta?.env_keys || []).map((key) => [key, '<host-env>'])),
+          files: uploads.map(({ remote, placeholder }) => ({ remote, local: placeholder })),
+        }).join(' ')}`,
+        `boat --no-update exec <sandbox> --timeout 0 --stream -- bash -lc '${runCommand}'`,
         ...(opts.record ? [`boat --no-update exec --json <sandbox> -- (tar+base64 ${outDir} into ${PULL_CHUNK_BYTES}-byte chunks; cat each; sha256 verified; no SSH)`, 'POST /v1/blobs (each artifact, sha256 verified)'] : []),
         'POST /v1/blobs (scrubbed transcript)',
         'POST /v1/runs (wait for 200/201 ack; else ~/.local/state/evoke/outbox/)',
         'boat --no-update delete <sandbox> --yes',
       ],
-      script,
+      script: redact(buildRunScript({ ...scriptArgs, command: recordedCommand })).text,
     };
     return { exitCode: 0, record: plan, ack: null };
   }
@@ -395,27 +486,17 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
   await flushOutbox(cfg).catch(() => {});
 
   const local = mkdtempSync(join(tmpdir(), 'evoke-run-'));
-  writeFileSync(join(local, 'run.sh'), script, { mode: 0o700 });
-  const files = [{ remote: '.evoke/run.sh', local: join(local, 'run.sh') }];
-  if (opts.stage) {
-    // Pack before any VM exists: an unstageable run never boots one.
-    try {
-      const st = await packStage(opts.stage, join(local, 'stage.tar.gz'));
-      baseRecord.meta.stage = st;
-    } catch (err) {
-      rmSync(local, { recursive: true, force: true });
-      throw err;
+  const files = [];
+  try {
+    for (const { name, remote, content, mode } of uploads) {
+      const path = join(local, name);
+      if (name === 'stage.tar.gz') baseRecord.meta.stage = await packStage(opts.stage, path);
+      else writeFileSync(path, content, { mode: mode ?? 0o600 });
+      files.push({ remote, local: path });
     }
-    files.push({ remote: '.evoke/stage.tar.gz', local: join(local, 'stage.tar.gz') });
-  }
-  for (const s of skills) {
-    const p = join(local, `skill-${s.name}.md`);
-    writeFileSync(p, s.content);
-    files.push({ remote: `.evoke/skills/${s.name}/SKILL.md`, local: p });
-  }
-  if (opts.prompt) {
-    writeFileSync(join(local, 'prompt.md'), promptText);
-    files.push({ remote: '.evoke/prompt.md', local: join(local, 'prompt.md') });
+  } catch (err) {
+    rmSync(local, { recursive: true, force: true });
+    throw err;
   }
 
   let sandbox = null;
@@ -427,10 +508,10 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
   const onSigint = () => { io.err('\nevoke: interrupted, recording and tearing down...\n'); abort.abort(); };
   process.once('SIGINT', onSigint);
   try {
-    sandbox = await boat.create({ ttl: opts.ttl, files });
+    sandbox = await boat.create({ ttl, files, scoped: Boolean(profile), env: scoped?.envValues });
     io.err(`evoke: ${repo}@${resolved.ref} -> ${resolved.base_sha.slice(0, 12)} on sandbox ${sandbox}\n`);
-    const live = new LineScrubber((s) => (opts.json ? io.err(s) : io.out(s)));
-    const res = await boat.exec(sandbox, 'bash "$HOME/.evoke/run.sh"', {
+    const live = new LineScrubber((s) => (opts.json ? io.err(s) : io.out(s)), redact);
+    const res = await boat.exec(sandbox, runCommand, {
       signal: abort.signal,
       onStdout: (d) => { if (raw.length < MAX_TRANSCRIPT * 2) raw += d; live.push(d); },
       onStderr: (d) => { if (raw.length < MAX_TRANSCRIPT * 2) raw += d; live.push(d); },
@@ -451,16 +532,17 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
         if (found.length > MAX_ARTIFACTS) throw new Error(`too many artifacts (${found.length} > ${MAX_ARTIFACTS})`);
         for (const f of found) {
           if (statSync(f).size > MAX_ARTIFACT_BYTES) throw new Error(`artifact too large: ${relative(dest, f)}`);
-          const up = await uploadBlob(cfg, { bytes: readFileSync(f), filename: relative(dest, f), runId });
-          artifacts.push({ filename: relative(dest, f), ...up });
+          const filename = profile ? redact(relative(dest, f)).text : relative(dest, f);
+          const up = await uploadBlob(cfg, { bytes: readFileSync(f), filename, runId, redact });
+          artifacts.push({ filename, ...up });
         }
       } catch (err) {
-        collectError = err.message;
-        io.err(`evoke: evidence collection failed: ${err.message}\n`);
+        collectError = redact(err.message).text;
+        io.err(`evoke: evidence collection failed: ${collectError}\n`);
       }
     }
 
-    const transcript = capTranscript(scrub(raw.replace(/\n?__EVOKE_(BEGIN|END)__[^\n]*\n?/g, '\n')).text);
+    const transcript = capTranscript(redact(raw.replace(/\n?__EVOKE_(BEGIN|END)__[^\n]*\n?/g, '\n')).text);
     const tUp = await uploadBlob(cfg, { bytes: Buffer.from(transcript, 'utf8'), filename: `${runId}.log`, kind: 'log', contentType: 'text/plain; charset=utf-8', runId });
 
     record = {
@@ -481,9 +563,10 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
     else if (ack.queued) io.err(`evoke: edge unreachable (${ack.error}); run ${runId} saved to outbox ${ack.queued}\n`);
     else io.err(`evoke: edge rejected run ${runId}: ${ack.error}\n`);
   } catch (err) {
-    io.err(`evoke: ${err.message}\n`);
+    const error = redact(err.message).text;
+    io.err(`evoke: ${error}\n`);
     if (!record) {
-      record = { ...baseRecord, head_sha: null, exit_code: exitCode, evidence_status: opts.record ? 'failed' : 'none', wall_ms: Date.now() - started, artifact_urls: [], transcript_key: null, output_text: scrub(raw).text.slice(-MAX_OUTPUT_TEXT), meta: { ...baseRecord.meta, sandbox, error: scrub(err.message).text }, created_at: new Date().toISOString() };
+      record = { ...baseRecord, head_sha: null, exit_code: exitCode, evidence_status: opts.record ? 'failed' : 'none', wall_ms: Date.now() - started, artifact_urls: [], transcript_key: null, output_text: redact(raw).text.slice(-MAX_OUTPUT_TEXT), meta: { ...baseRecord.meta, sandbox, error }, created_at: new Date().toISOString() };
       if (sandbox) ack = await postRunRecord(cfg, record);
     }
   } finally {
@@ -492,7 +575,7 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
       try {
         await boat.destroy(sandbox);
       } catch (err) {
-        io.err(`evoke: WARNING could not delete sandbox ${sandbox} (TTL ${opts.ttl}s will reap it): ${err.message}\n`);
+        io.err(`evoke: WARNING could not delete sandbox ${sandbox} (TTL ${ttl}s will reap it): ${redact(err.message).text}\n`);
       }
     }
     rmSync(local, { recursive: true, force: true });

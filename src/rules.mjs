@@ -122,9 +122,11 @@ function parseKey(raw, n) {
   if (k[0] === '"' || k[0] === "'") {
     const v = parseScalar(k, n);
     if (typeof v !== 'string') throw yamlError(n, 'invalid quoted key');
+    if (v === '__proto__') throw yamlError(n, 'unsupported mapping key "__proto__"');
     return v;
   }
   if (/^[?&*!|>%@`]/.test(k)) throw yamlError(n, `unsupported YAML key syntax "${k}"`);
+  if (k === '__proto__') throw yamlError(n, 'unsupported mapping key "__proto__"');
   return k;
 }
 

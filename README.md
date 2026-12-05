@@ -61,7 +61,7 @@ evoke duel --repo acme/example@v1.0 --vary skills \
 
 1. Resolves `owner/repo@ref` (default `@HEAD`) with `git ls-remote`. No local checkout. Annotated tags are peeled (`refs/tags/<name>^{}`), so `base_sha` is always a commit.
 2. Boots a sandbox with `boat --no-update new --type default --environment default --ttl <ttl> --json`, then fetches and checks out exactly `base_sha` inside it.
-3. Injects only non-secret metadata: `EVOKE_RUN_ID`, `EVOKE_REPO`, `EVOKE_REF`, `EVOKE_BASE_SHA`, `EVOKE_SEAT`, `EVOKE_SKILLS_DIR`, and `EVOKE_OUT` with `--record`. `--prompt <file>` uploads the (scrubbed) file as `$EVOKE_PROMPT_FILE` and records its `prompt_sha256`. `--stage <dir>` tars a local directory (at most 32 MiB gzipped) and unpacks it at `$EVOKE_STAGE_DIR` (`$HOME/.evoke/stage`) before the command runs; its size and SHA-256 go in `meta.stage`. A missing, empty, or oversized prompt or stage fails before any VM boots.
+3. Injects run metadata including `EVOKE_RUN_ID`, `EVOKE_REPO`, `EVOKE_REF`, `EVOKE_BASE_SHA`, `EVOKE_SEAT`, `EVOKE_SKILLS_DIR`, and `EVOKE_OUT` with `--record`. `--profile <name>` scopes skills, MCP servers, and forwarded environment variables. `--prompt <file>` uploads the scrubbed file as `$EVOKE_PROMPT_FILE` and records its `prompt_sha256`. `--stage <dir>` tars a local directory (at most 32 MiB gzipped) and unpacks it at `$EVOKE_STAGE_DIR` (`$HOME/.evoke/stage`) before the command runs. Its size and SHA-256 go in `meta.stage`. A missing, empty, or oversized prompt or stage fails before any VM boots.
 4. Streams output through a line scrubber. The full transcript is scrubbed, then stored as a content-addressed blob.
 5. With `--record`, collects `$EVOKE_OUT` over the Boat API only (no SSH): one `boat exec --json` packs it into base64 chunks in the VM, each chunk is read back with `boat exec --json ... cat`, the tarball's SHA-256 is checked, and the VM temp dir is removed. It then uploads every file to `/v1/blobs`, and checks each SHA-256 the edge returns.
 6. POSTs the immutable run record to `/v1/runs` and **waits for a 200/201 ACK before deleting the VM**. If the edge is unreachable, the record goes to `~/.local/state/evoke/outbox/`. The VM is always deleted in `finally`.
@@ -78,6 +78,47 @@ evoke duel --repo acme/example@v1.0 --vary skills \
 The edge checks a `verified` claim too. If any referenced artifact is missing from the Record, it stores the run as `unverified`.
 
 `--dry-run` prints the full plan, including the in-VM script, and never calls Boat or the Record. If the ref cannot be resolved, the plan reports `resolve_error` and `base_sha: null`. A real run fails closed instead.
+
+#### Task-scoped profiles
+
+```sh
+evoke profiles list --json
+evoke profiles show verifier --json
+evoke run acme/example@main --profile verifier --dry-run --json -- git log -1
+evoke run acme/example@main --profile backend --env GH_TOKEN -- npm test
+```
+
+| Profile | Skills | MCP servers | Allowed host environment variables | Capabilities | Default TTL |
+| --- | --- | --- | --- | --- | --- |
+| `ui-design` | `prototype`, `emil-design-eng`, `animate` | `juice` when `JUICE_API_KEY` is forwarded | `DISPLAY`, `JUICE_API_KEY` | Browser, write | 2,400 s |
+| `backend` | Optional `design`, `verify` | — | `GH_TOKEN`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | Write, deploy | 2,400 s |
+| `verifier` | Optional `review-animations` | — | `DISPLAY` | Browser | 1,800 s |
+
+Profiled runs start Boat with `--no-env` to drop stored account credentials and provision only the configured host variables. By default evoke forwards the nonempty allowlisted variables in its process environment. Repeat `--env KEY` to select a subset. Requesting a key outside the allowlist fails before boot. `--ttl` overrides the profile default. Capability flags describe the task for callers and harnesses. The command still runs in a writable, disposable checkout.
+
+Use `~/.config/evoke/profiles.yaml` to add profiles or override built-in fields. `--profiles-file <file>` selects another YAML or JSON file for `run` and `profiles`. Overrides replace individual lists and preserve omitted fields. The `ui-design` and `verifier` overrides may narrow their credential access. Their built-in write and deploy restrictions also apply to overrides.
+
+```yaml
+schema: evoke.profiles/v1
+profiles:
+  documentation:
+    skills: [docs]
+    optional_skills: [style-guide]
+    mcps:
+      - name: references
+        required: true
+    env_allowlist: [REFERENCES_API_KEY]
+    capabilities: {browser: false, write: true, deploy: false}
+    default_ttl: 1200
+mcp_servers:
+  references:
+    url: https://references.example.com/mcp
+    bearer_token_env: REFERENCES_API_KEY
+```
+
+Repeat `--skills <a,b>` to add required skills to the profile. Evoke uploads each resolved skill once and records its SHA-256 in `skill_hashes`. Missing optional skills are skipped. Use `--mcp <a,b>` to add servers from `mcp_servers` or the built-in registry. Define servers with an HTTPS `url` and optional `bearer_token_env`, or a stdio `command`, public `args`, and a list of variable names in `env`. Credential values belong in the host environment. Servers with missing credentials are skipped unless declared `required: true` on the server or profile entry.
+
+Evoke uploads the effective configuration to `$HOME/.evoke/profile.json` and `$HOME/.evoke/mcp.json`, available as `$EVOKE_PROFILE_FILE` and `$EVOKE_MCP_FILE`. Pass the MCP file to your harness, for example with Claude Code's `--strict-mcp-config --mcp-config "$EVOKE_MCP_FILE"`. The dry-run plan previews both files with references such as `${JUICE_API_KEY}`. The cloud Record stores the profile and capabilities, MCP names, and forwarded variable names. [Claude Code MCP configuration](https://code.claude.com/docs/en/mcp#environment-variable-expansion-in-mcp-json)
 
 ### `evoke council`
 
