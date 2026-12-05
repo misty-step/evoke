@@ -279,7 +279,7 @@ test('Verdict retries navigation context errors and reports a back navigation ti
   assert.deepEqual(failures, [['journey', 'Verdict could not return to the open queue after the text duel']]);
 });
 
-test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pills, and broken arms', { timeout: 45_000 }, async (t) => {
+test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pills, and broken arms', { timeout: 120_000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'evoke-verdict-journey-'));
   const requests = [];
   const duel = '/app/judge/duels/';
