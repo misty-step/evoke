@@ -109,9 +109,14 @@ test('human duel POST sends blind prose, screenshots, walkthrough and live previ
   assert.doesNotMatch(JSON.stringify(payload), /gpt|juice|secret|exitCode|processId/);
 
   legacy = true;
-  await postVerdictDuel({ verdictUrl: `http://127.0.0.1:${server.address().port}` }, duel);
+  const armB = duel.arm_b_manifest;
+  await postVerdictDuel({ verdictUrl: `http://127.0.0.1:${server.address().port}` }, {
+    ...duel, arm_b_manifest: { ...armB, payload: { ...armB.payload, links: undefined } },
+  });
   assert.equal(requests.length, 3);
   assert.deepEqual(requests[2].body.arm_a_manifest.payload, {
     title: payload.title, body: payload.body, links: payload.links.map(({ href }) => href),
   });
+  assert.deepEqual(requests[1].body.arm_b_manifest.payload.media, { images: [image] });
+  assert.deepEqual(requests[2].body.arm_b_manifest.payload.links, []);
 });

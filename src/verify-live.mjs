@@ -14,6 +14,14 @@ const ACCESS_KEYS = ['CF_ACCESS_CLIENT_ID', 'CF_ACCESS_CLIENT_SECRET', 'ARTIFACT
 const ASSET_PATH = /\.(?:[cm]?js|css|map|woff2?|ttf|otf|eot|avif|gif|ico|jpe?g|png|svg|webp|webm|mp4)(?:\/|$)/i;
 const API_PATH = /^\/api\//;
 const MEDIA_API_PATH = /^\/api\/media(?:\/|$)/;
+const VERDICT_JOURNEY = 'verdict-open-queue';
+
+export const VERIFY_LIVE_HELP = `  evoke verify-live [--surface <id> [--url <url>] | --url <url> | --all]
+                    [--journey <name>] [--expect-release <sha>]
+                    [--auth cloudflare-access] [--mobile] [--out <dir>] [--record] [--json]
+      --journey <name>       Run the ${VERDICT_JOURNEY} journey on a single surface or URL.
+      --surface <id> --url <url>  Use the registered checks and journey at an override URL.
+                            Cross-origin overrides use public access unless --auth is set.`;
 
 export function readFlagValue(args, i) {
   const value = args[i + 1];
@@ -23,7 +31,8 @@ export function readFlagValue(args, i) {
 
 export function parseVerifyLiveArgs(args) {
   const opts = {};
-  const valued = { '--surface': 'surface', '--url': 'url', '--expect-release': 'expectRelease', '--auth': 'auth', '--out': 'out' };
+  const valued = { '--surface': 'surface', '--url': 'url', '--journey': 'journey',
+    '--expect-release': 'expectRelease', '--auth': 'auth', '--out': 'out' };
   const switches = { '--all': 'all', '--mobile': 'mobile', '--record': 'record', '--json': 'json' };
   for (let i = 0; i < args.length; i += 1) {
     const flag = args[i];
@@ -31,34 +40,43 @@ export function parseVerifyLiveArgs(args) {
     else if (Object.hasOwn(switches, flag)) opts[switches[flag]] = true;
     else throw new UsageError(`unknown flag for evoke verify-live: ${flag}`);
   }
-  if ([opts.surface, opts.url, opts.all].filter(Boolean).length > 1) {
-    throw new UsageError('choose one of --surface, --url, or --all');
+  if (opts.all && (opts.surface || opts.url)) {
+    throw new UsageError('--all cannot be combined with --surface or --url');
   }
+  if (opts.journey && opts.journey !== VERDICT_JOURNEY) {
+    throw new UsageError(`unknown journey "${opts.journey}"; available journey: ${VERDICT_JOURNEY}`);
+  }
+  if (opts.journey && !opts.surface && !opts.url) throw new UsageError('--journey requires --surface or --url');
   if (opts.auth && opts.auth !== 'cloudflare-access') throw new UsageError('--auth must be cloudflare-access');
   if (opts.expectRelease && !/^[0-9a-f]{7,64}$/i.test(opts.expectRelease)) {
     throw new UsageError('--expect-release needs a Git SHA');
   }
+  const registered = opts.surface && SURFACES.find(({ id }) => id === opts.surface);
+  if (opts.surface && !registered) throw new UsageError('unknown surface ID');
   if (opts.url) {
     let url;
     try { url = new URL(opts.url); } catch { throw new UsageError('--url must be an HTTP(S) URL'); }
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
       throw new UsageError('--url must be an HTTP(S) URL without embedded credentials');
     }
-    const known = SURFACES.find((surface) => {
+    const known = registered || SURFACES.find((surface) => {
       const base = new URL(surface.url);
       return base.origin === url.origin && (base.pathname === url.pathname || base.pathname + '/' === url.pathname);
     });
-    opts.surfaces = [known ? { ...known, url: url.href } : {
+    opts.surfaces = [known ? {
+      ...known, url: url.href,
+      auth: new URL(known.url).origin === url.origin ? known.auth : 'public',
+    } : {
       id: 'custom', url: url.href, readySelector: 'main', auth: 'public',
       ...(opts.expectRelease ? { health: '/healthz' } : {}),
     }];
-  } else if (opts.surface) {
-    opts.surfaces = SURFACES.filter(({ id }) => id === opts.surface);
-    if (!opts.surfaces.length) throw new UsageError('unknown surface ID');
+  } else if (registered) {
+    opts.surfaces = [registered];
   } else {
     opts.surfaces = SURFACES;
     opts.mobile = true;
   }
+  if (opts.journey) opts.surfaces = opts.surfaces.map((surface) => ({ ...surface, journey: opts.journey }));
   if (opts.auth) {
     // Registry surfaces keep their own auth policy in a full sweep.
     if (opts.surfaces.length > 1) throw new UsageError('--auth requires a single surface or URL');
@@ -212,7 +230,7 @@ function watchNetwork(page, surface, headers, add, clean) {
   });
   page.on('response', (response) => {
     const request = response.request();
-    const journeyMedia = surface.journey === 'verdict-open-queue' && isMediaApi(request);
+    const journeyMedia = surface.journey === VERDICT_JOURNEY && isMediaApi(request);
     if (!sameOrigin(request) && !journeyMedia) return;
     if (response.headers()['content-type']?.startsWith('text/event-stream')) pending.delete(request);
     const { pathname } = new URL(request.url());
@@ -299,7 +317,7 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
       if (kind === 'journey-media') mediaFailed = true;
       add(kind, message, status, viewport.name);
     };
-    if (surface.journey === 'verdict-open-queue') {
+    if (surface.journey === VERDICT_JOURNEY) {
       await page.exposeBinding('__evokeReportStageMediaError', () => {
         fail('journey-media', 'Verdict Judge stage contains broken media');
       });
@@ -325,7 +343,7 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
     let response;
     try {
       response = await page.goto(surface.url, {
-        waitUntil: surface.journey === 'verdict-open-queue' ? 'domcontentloaded' : 'load', timeout: TIMEOUT,
+        waitUntil: surface.journey === VERDICT_JOURNEY ? 'domcontentloaded' : 'load', timeout: TIMEOUT,
       });
     } catch (error) {
       const netError = /net::[A-Z_]+/.exec(error.message)?.[0];
@@ -343,11 +361,11 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
       viewportWidth: viewport.width,
     });
     const reached = response?.status() === 200 && finalUrl !== 'about:blank' && !accessLogin(finalUrl);
-    const journeyPassed = reached && (surface.journey !== 'verdict-open-queue'
+    const journeyPassed = reached && (surface.journey !== VERDICT_JOURNEY
       || (new URL(finalUrl).origin === new URL(surface.url).origin
         && await verifyVerdictJourney(page, surface.readySelector, pending, fail, () => mediaFailed)));
     if (journeyPassed) {
-      const { found, height, hydrated, badImages, overflow } = surface.journey === 'verdict-open-queue'
+      const { found, height, hydrated, badImages, overflow } = surface.journey === VERDICT_JOURNEY
         ? await takeReading() : await settle(pending, takeReading);
       const landmark = `<${surface.readySelector}>`;
       if (!found) fail('landmark', `Missing ${landmark} landmark`);

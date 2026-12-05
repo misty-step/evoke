@@ -18,7 +18,7 @@ import { readFileSync } from 'node:fs';
 import { sha256Hex } from './hash.mjs';
 import { RULE_SOURCES, RulesError, parseRulesDocument, ruleFromFlags } from './rules.mjs';
 import { getProfile, loadProfiles, ProfileError } from './profiles.mjs';
-import { parseVerifyLiveArgs, verifyLive } from './verify-live.mjs';
+import { parseVerifyLiveArgs, VERIFY_LIVE_HELP, verifyLive } from './verify-live.mjs';
 import { parseWatchdogArgs, runWatchdog } from './watchdog.mjs';
 
 export const VERSION = '0.1.0';
@@ -53,8 +53,7 @@ Usage:
   evoke cost summary [--days <30>] [--daily-cap <10>] [--json]
   evoke cost sync-juice [--daily-cap <10>] [--json]
   evoke foundations audit [--repos <owner/repo,...>] [--record] [--json]
-  evoke verify-live [--surface <id> | --url <url> | --all] [--expect-release <sha>]
-                    [--auth cloudflare-access] [--mobile] [--out <dir>] [--record] [--json]
+${VERIFY_LIVE_HELP}
   evoke watchdog run [--surfaces all|<id>] [--record] [--alert-log <path>]
                      [--triage-cmd <cmd>] [--cooldown-min <120>] [--json]
   evoke rules list [--all] [--source <src>] [--json]
@@ -384,6 +383,10 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
       case 'cost':
         return await runCost(cfg, parseCostArgs(rest), env, io);
       case 'verify-live': {
+        if (rest.length === 1 && ['--help', '-h'].includes(rest[0])) {
+          io.out(`${VERIFY_LIVE_HELP}\n`);
+          return 0;
+        }
         const opts = parseVerifyLiveArgs(rest);
         const { report, path, exitCode } = await verifyLive(cfg, opts, env);
         emitLiveReport(io, report, path, opts.json);
