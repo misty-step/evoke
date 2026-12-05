@@ -1,7 +1,7 @@
 {
   "name": "@misty-step/evoke",
   "version": "0.1.0",
-  "description": "Self-recording execution, a universal cloud Record, an edge event bus, and deterministic council/duel shapes.",
+  "description": "Self-recording execution, a universal cloud Record, an edge event bus, and deterministic council/twincast shapes.",
   "license": "MIT",
   "type": "module",
   "bin": {

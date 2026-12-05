@@ -7,7 +7,7 @@ import { flushOutbox, listOutbox } from './outbox.mjs';
 import { executeRun, parsePutArgs, parseRunArgs, putFile } from './run.mjs';
 import { parseCouncilArgs, runCouncil } from './council.mjs';
 import { UsageError } from './errors.mjs';
-import { parseDuelArgs, runDuel } from './duel.mjs';
+import { parseTwincastArgs, runTwincast } from './duel.mjs';
 import { parseSyncArgs, runSync } from './sync.mjs';
 import { readFileSync } from 'node:fs';
 import { sha256Hex } from './hash.mjs';
@@ -23,9 +23,7 @@ Usage:
             [--mcp <a,b>] [--env <KEY>]... [--seat <name>] [--prompt <file>] [--stage <dir>]
             [--kind <build|verify|deploy|scout|canary|ops>] [--solo-reason <why>]
             [--record] [--ttl <sec>] [--dry-run] [--json] -- <cmd...>
-      --profile <name>  select task skills, MCP servers, allowed environment keys, and default TTL
       --mcp <a,b>      add named MCP servers to the selected profile
-      --env <KEY>      forward only requested keys from the profile's allowlist
       --prompt <file>  upload <file> (scrubbed) to the VM as $EVOKE_PROMPT_FILE
       --stage <dir>    tar <dir> (max 32 MiB gzipped) and unpack it in the VM at $EVOKE_STAGE_DIR
       --kind <kind>    classify the run in the Record (default ops)
@@ -36,12 +34,12 @@ Usage:
   evoke sql "<SELECT ...>" [--json | --table]
   evoke events [--since <cursor>] [--type <type>] [--limit <n>] [--ack <id>] [--json]
   evoke council --question "..." [--chair fable|astra] [--dry-run] [--json]
-  evoke duel --repo <owner/repo@ref> --hypothesis <text> --vary <skill|mcp|model|effort|prompt>
-             --control <spec> --treatment <spec> [--judge <verdict:human|verdict:frontier|human|frontier>]
-             [--profile <name>] [--ttl <sec>] [--record] [--dry-run] [--json] -- <cmd...>
+  evoke twincast --repo <owner/repo@ref> --hypothesis <text> --vary <skill|mcp|model|effort|prompt>
+                 --control <spec> --treatment <spec> [--judge <verdict:human|verdict:frontier|human|frontier>]
+                 [--profile <name>] [--ttl <sec>] [--record] [--dry-run] [--json] -- <cmd...>
       --a / --b        aliases for --control / --treatment
   evoke rules list [--all] [--source <src>] [--json]
-  evoke rules add --id <id> --source <src> --event <type> [--repo <owner/repo>] --action-kind <run|council|duel>
+  evoke rules add --id <id> --source <src> --event <type> [--repo <owner/repo>] --action-kind <run|council|twincast>
                   [--target <repo@ref>] [--cmd <cmd>] [--preset <p>] [--filter <path=value>]... [--json]
   evoke rules apply -f <evoke.yaml> [--prune] [--dry-run] [--json]
   evoke rules disable <rule_id> [--json]
@@ -323,9 +321,10 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
         else io.out(`${result.verdict}\n\ncouncil ${result.council_id} recorded=${result.recorded}\n`);
         return exitCode;
       }
+      case 'twincast':
       case 'duel': {
-        const opts = parseDuelArgs(rest);
-        const { exitCode, result } = await runDuel(cfg, opts, io, env);
+        const opts = parseTwincastArgs(rest);
+        const { exitCode, result } = await runTwincast(cfg, opts, io, env);
         emitJson(io, result);
         return exitCode;
       }

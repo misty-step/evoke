@@ -115,6 +115,14 @@ test('evoke run: clones base_sha in the VM, records evidence, ACKs before teardo
   assert.deepEqual(readdirSync(env.FAKE_BOAT_ROOT).filter((f) => f.startsWith('sbx_')), [], 'VM gone');
 });
 
+test('run commands can read unset model and effort as empty strings under nounset', async () => {
+  const env = envFor();
+  const command = '[[ -z "$EVOKE_MODEL" && -z "$EVOKE_EFFORT" ]]';
+  const result = await runCli(['run', 'acme/example@main', '--json', '--', command], env);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.json.exit_code, 0);
+});
+
 test('a green exit without evidence is recorded as unverified, not proved', async () => {
   const env = envFor();
   const r = await runCli(['run', 'acme/example@main', '--record', '--json', '--', 'echo all good'], env);

@@ -163,10 +163,10 @@
         ] }
       ]
     },
-    duel: {
-      cmd: 'evoke duel --repo acme/example@v1.0 --vary skills --a \'cmd=npm test,skills=tdd\' --b \'cmd=npm test,skills=tdd-v2\' --dry-run --json',
+    twincast: {
+      cmd: 'evoke twincast --repo acme/example@v1.0 --vary skills --a \'cmd=npm test,skills=tdd\' --b \'cmd=npm test,skills=tdd-v2\' --dry-run --json',
       err: ['run'],
-      done: 'evoke duel · one base_sha · diff_count 1',
+      done: 'evoke twincast · one base_sha · diff_count 1',
       steps: [
         { node: 0, note: 'one base_sha for both arms', lines: [
           '{',
@@ -193,11 +193,11 @@
           '    "judge: human via verdict, on blinded outputs X/Y" ]',
           '}'
         ] },
-        { note: 'two factors is not a duel', lines: [
+        { note: 'twincast varies exactly one factor', lines: [
           '',
-          '$ evoke duel … --b \'cmd=npm run lint,skills=tdd-v2\'',
+          '$ evoke twincast … --b \'cmd=npm run lint,skills=tdd-v2\'',
           '✕ arms differ on 2 factors (cmd, skills);',
-          '  a duel needs diff_count == 1 · exit 2'
+          '  a twincast needs diff_count == 1 · exit 2'
         ] }
       ]
     },

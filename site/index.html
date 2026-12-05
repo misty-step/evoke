@@ -65,7 +65,7 @@
               <button type="button" role="tab" id="verb-run" data-verb="run" aria-controls="stage-panel" aria-selected="true"><span class="pre">evoke </span>run</button>
               <button type="button" role="tab" id="verb-sql" data-verb="sql" aria-controls="stage-panel" aria-selected="false" tabindex="-1"><span class="pre">evoke </span>sql</button>
               <button type="button" role="tab" id="verb-rules" data-verb="rules" aria-controls="stage-panel" aria-selected="false" tabindex="-1"><span class="pre">evoke </span>rules</button>
-              <button type="button" role="tab" id="verb-duel" data-verb="duel" aria-controls="stage-panel" aria-selected="false" tabindex="-1"><span class="pre">evoke </span>duel</button>
+              <button type="button" role="tab" id="verb-twincast" data-verb="twincast" aria-controls="stage-panel" aria-selected="false" tabindex="-1"><span class="pre">evoke </span>twincast</button>
               <button type="button" role="tab" id="verb-council" data-verb="council" aria-controls="stage-panel" aria-selected="false" tabindex="-1"><span class="pre">evoke </span>council</button>
             </div>
           </div>
@@ -197,7 +197,7 @@
         <li>
           <span class="flow-step">04</span>
           <h3>Run</h3>
-          <p>A scheduler claims the dispatch and runs it as <code>evoke run</code>, <code>council</code>, or <code>duel</code>, recorded.</p>
+          <p>A scheduler claims the dispatch and runs it as <code>evoke run</code>, <code>council</code>, or <code>twincast</code>, recorded.</p>
         </li>
       </ol>
       <table class="owns sources">
@@ -234,7 +234,7 @@
           <tr>
             <td data-label="Source"><code>verdict</code></td>
             <td data-label="Arrives as"><code>POST /v1/events</code> with the bearer token</td>
-            <td data-label="Example rule"><code>verdict.regressed</code> starts a one-factor duel</td>
+            <td data-label="Example rule"><code>verdict.regressed</code> starts a one-factor twincast</td>
           </tr>
         </tbody>
       </table>
@@ -265,7 +265,7 @@
             <td data-label="Never owns">Writing, versioning, and publishing skills <span class="owner">spellbook</span></td>
           </tr>
           <tr>
-            <td data-label="Owns">Council and duel shapes: who sits, on which commit, recorded</td>
+            <td data-label="Owns">Council and twincast shapes: who sits, on which commit, recorded</td>
             <td data-label="Never owns">Judging which output is better <span class="owner">verdict</span></td>
           </tr>
           <tr>
@@ -312,7 +312,7 @@
     <section class="section" id="walkthrough" aria-labelledby="walkthrough-title">
       <div class="wrap">
       <h2 id="walkthrough-title">Walkthrough<span class="ms-stop">.</span></h2>
-      <p class="section-lead">A recorded pass over the hero stage: the <code>evoke run</code> pipeline, <code>evoke sql</code> and <code>evoke duel</code>, a simulated push from event to recorded run, and the theme button cycling Auto, Light, and Dark.</p>
+      <p class="section-lead">A recorded pass over the hero stage: the <code>evoke run</code> pipeline, <code>evoke sql</code> and <code>evoke twincast</code>, a simulated push from event to recorded run, and the theme button cycling Auto, Light, and Dark.</p>
       <figure class="video">
         <video controls playsinline muted preload="none" width="1440" height="900" poster="media/walkthrough.jpg">
           <source src="media/walkthrough.mp4" type="video/mp4">

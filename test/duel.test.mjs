@@ -4,14 +4,14 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { parseDuelArgs } from '../src/duel.mjs';
+import { parseTwincastArgs } from '../src/duel.mjs';
 import { isolatedEnv, runCli } from './helpers/cli.mjs';
 import { makeRemote } from './helpers/gitrepo.mjs';
 import { startEdge, TEST_SECRETS } from './helpers/edge.mjs';
 
 const REPO = 'acme/example@v1.0';
 const HYPOTHESIS = 'A revised brief improves the quality of the answer.';
-const DUEL = ['duel', '--repo', REPO, '--hypothesis', HYPOTHESIS, '--json'];
+const TWINCAST = ['twincast', '--repo', REPO, '--hypothesis', HYPOTHESIS, '--json'];
 
 let remote;
 let edge;
@@ -67,7 +67,29 @@ async function mockVerdict(t, reply) {
   return { url: `http://127.0.0.1:${server.address().port}`, requests };
 }
 
-test('modern duel rejects identical arms, confounders, and a mismatched declared factor before execution', async (t) => {
+test('help advertises twincast, and duel is a silent alias for the same plan', async (t) => {
+  const env = setup(t);
+  const help = await runCli(['--help'], env);
+  assert.equal(help.code, 0);
+  assert.match(help.stdout, /^  evoke twincast --repo/m);
+  assert.match(help.stdout, /--action-kind <run\|council\|twincast>/);
+  assert.doesNotMatch(help.stdout, /evoke duel|^\s+--(?:profile|env) /m);
+
+  const args = [...TWINCAST.slice(1), '--dry-run', '--vary', 'effort', '--control', 'low', '--treatment', 'high', '--', 'true'];
+  const plans = [];
+  for (const verb of ['twincast', 'duel']) {
+    const result = await runCli([verb, ...args], env);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    const { duel_id, ...plan } = result.json;
+    assert.match(duel_id, /^duel_/);
+    assert.equal(plan.diff_count, 1);
+    plans.push(plan);
+  }
+  assert.deepEqual(plans[0], plans[1]);
+});
+
+test('twincast rejects identical arms, confounders, and a mismatched declared factor before execution', async (t) => {
   const env = setup(t);
   const attempts = [
     [
@@ -84,7 +106,7 @@ test('modern duel rejects identical arms, confounders, and a mismatched declared
     ],
   ];
   for (const [args, error, differing] of attempts) {
-    const result = await runCli([...DUEL, ...args, '--', 'true'], env);
+    const result = await runCli([...TWINCAST, ...args, '--', 'true'], env);
     assert.equal(result.code, 2, result.stderr);
     assert.match(result.json.error, error);
     assert.equal(result.json.diff_count, differing.length);
@@ -93,25 +115,36 @@ test('modern duel rejects identical arms, confounders, and a mismatched declared
   assert.equal(existsSync(env.FAKE_BOAT_ROOT), false);
 });
 
-test('modern duel requires a hypothesis and one supported vary factor', async (t) => {
+test('twincast requires a hypothesis and one supported vary factor', async (t) => {
   const env = setup(t);
   for (const hypothesis of [[], ['--hypothesis', '   ']]) {
-    const result = await runCli(['duel', '--repo', REPO, '--json', '--dry-run', ...hypothesis,
+    const result = await runCli(['twincast', '--repo', REPO, '--json', '--dry-run', ...hypothesis,
       '--vary', 'prompt', '--control', 'short', '--treatment', 'long', '--', 'true'], env);
     assert.equal(result.code, 2);
-    assert.match(result.json.error, /non-empty --hypothesis/);
+    assert.match(result.json.error, /^evoke twincast needs a non-empty --hypothesis$/);
   }
   for (const vary of ['cmd', 'model,prompt', 'other']) {
-    assert.throws(() => parseDuelArgs([...DUEL.slice(1), '--vary', vary, '--control', 'a', '--treatment', 'b', '--', 'true']), /--vary/);
+    assert.throws(() => parseTwincastArgs([...TWINCAST.slice(1), '--vary', vary, '--control', 'a', '--treatment', 'b', '--', 'true']), /--vary/);
   }
-  assert.throws(() => parseDuelArgs([...DUEL.slice(1), '--vary', 'model', '--control', 'seat=one,model=two',
+  assert.throws(() => parseTwincastArgs([...TWINCAST.slice(1), '--vary', 'model', '--control', 'seat=one,model=two',
     '--treatment', 'three', '--', 'true']), /duplicate factor "model"/);
-  assert.throws(() => parseDuelArgs([...DUEL.slice(1), '--vary', 'model', '--control', 'seat=one,provider=two',
+  assert.throws(() => parseTwincastArgs([...TWINCAST.slice(1), '--vary', 'model', '--control', 'seat=one,provider=two',
     '--treatment', 'three', '--', 'true']), /unknown key "provider"/);
 });
 
+test('varying MCP without a profile fails in both dry runs and real runs', async (t) => {
+  const env = setup(t);
+  const args = [...TWINCAST, '--vary', 'mcp', '--control', 'search', '--treatment', 'catalog'];
+  for (const flags of [[], ['--dry-run']]) {
+    const result = await runCli([...args, ...flags, '--', 'true'], env);
+    assert.equal(result.code, 2, result.stderr);
+    assert.deepEqual(result.json, { ok: false, error: '--vary mcp requires --profile' });
+  }
+  assert.equal(existsSync(env.FAKE_BOAT_ROOT), false);
+});
+
 test('shared flags merge with arm overrides and modern aliases use the same factor map', () => {
-  const plan = parseDuelArgs([...DUEL.slice(1), '--vary', 'model', '--a', 'claude', '--b', 'seat=gpt,skills=animate+lint',
+  const plan = parseTwincastArgs([...TWINCAST.slice(1), '--vary', 'model', '--a', 'claude', '--b', 'seat=gpt,skills=animate+lint',
     '--skills', 'lint,animate,lint', '--effort', 'high', '--prompt', 'Keep the limit, max=3', '--', 'npm', 'test']);
   assert.equal(plan.legacy, false);
   assert.deepEqual(plan.control, {
@@ -148,7 +181,7 @@ for (const { factor, alias, control, treatment, expected, command, output } of e
       profiles: { comparison: { default_ttl: 180 } },
       mcp_servers: { search: { url: 'https://search.example.com/mcp' }, catalog: { url: 'https://catalog.example.com/mcp' } },
     }));
-    const args = [...DUEL, '--vary', alias, '--control', control, '--treatment', treatment, '--profile', 'comparison', '--', command];
+    const args = [...TWINCAST, '--vary', alias, '--control', control, '--treatment', treatment, '--profile', 'comparison', '--', command];
     const plan = await runCli([...args.slice(0, -2), '--dry-run', ...args.slice(-2)], env);
     assert.equal(plan.code, 0, plan.stderr);
     assert.equal(plan.json.diff_count, 1);
@@ -172,14 +205,14 @@ test('profile defaults that erase the only difference fail closed before either 
   writeFileSync(join(env.EVOKE_SKILLS_DIR, 'common.md'), 'Shared skill');
   mkdirSync(env.EVOKE_CONFIG_DIR, { recursive: true });
   writeFileSync(join(env.EVOKE_CONFIG_DIR, 'profiles.yaml'), JSON.stringify({ profiles: { shared: { skills: ['common'] } } }));
-  const r = await runCli([...DUEL, '--vary', 'skill', '--control', '{"skills":[]}', '--treatment', 'common',
+  const r = await runCli([...TWINCAST, '--vary', 'skill', '--control', '{"skills":[]}', '--treatment', 'common',
     '--profile', 'shared', '--', 'true'], env);
   assert.equal(r.code, 2);
   assert.equal(r.json.diff_count, 0);
   assert.equal(existsSync(env.FAKE_BOAT_ROOT), false);
 });
 
-test('duel resolves a peeled base once, runs both arms concurrently and registers blind results over HTTP', async (t) => {
+test('twincast resolves a peeled base once, runs both arms concurrently and registers blind results over HTTP', async (t) => {
   const hypothesis = 'More context makes the answer easier to follow.';
   let postedBeforeRegistration;
   const verdict = await mockVerdict(t, () => {
@@ -208,7 +241,7 @@ test('duel resolves a peeled base once, runs both arms concurrently and register
     'printf "A complete answer.\\n" | tee "$EVOKE_OUT/answer.txt"',
     'printf "Provenance: %s %s\\n" "$EVOKE_BASE_SHA" "$EVOKE_PROMPT_FILE"',
   ].join('\n');
-  const r = await runCli(['duel', '--repo', REPO, '--hypothesis', hypothesis, '--json', '--vary', 'prompt', '--control', 'brief', '--treatment', 'expanded',
+  const r = await runCli(['twincast', '--repo', REPO, '--hypothesis', hypothesis, '--json', '--vary', 'prompt', '--control', 'brief', '--treatment', 'expanded',
     '--judge', 'verdict:frontier', '--record', '--ttl', '120', '--', command], env);
   assert.equal(r.code, 0, r.stderr || r.stdout);
   const { duel_id: id, blind_commitment: commitment } = r.json;
@@ -251,8 +284,8 @@ test('duel resolves a peeled base once, runs both arms concurrently and register
   assert.equal(req.body.lane, 'frontier_agent');
   assert.equal(req.body.base_sha, remote.commits.main1);
   assert.equal(req.body.varied_factor, 'prompt');
-  assert.equal(req.body.arm_a_manifest.factors.prompt, 'brief');
-  assert.equal(req.body.arm_b_manifest.factors.prompt, 'expanded');
+  assert.deepEqual(req.body.arm_a_manifest.factors, { prompt: 'brief' });
+  assert.deepEqual(req.body.arm_b_manifest.factors, { prompt: 'expanded' });
   for (const arm of [req.body.arm_a_manifest, req.body.arm_b_manifest]) {
     assert.equal(arm.payload.body, 'A complete answer.');
     assert.doesNotMatch(JSON.stringify(arm.payload), /brief|expanded|Provenance|control|treatment/);
@@ -263,7 +296,7 @@ test('duel resolves a peeled base once, runs both arms concurrently and register
 
 test('unwired Verdict is recorded honestly and both build arms succeed', async (t) => {
   const env = setup(t);
-  const r = await runCli([...DUEL, '--vary', 'effort', '--control', 'low', '--treatment', 'high', '--', 'echo done'], env);
+  const r = await runCli([...TWINCAST, '--vary', 'effort', '--control', 'low', '--treatment', 'high', '--', 'echo done'], env);
   assert.equal(r.code, 0, r.stderr);
   assert.deepEqual(r.json.verdict_registration, { status: 'unwired', reason: 'VERDICT_URL is unset' });
   assert.deepEqual(completedEvent(r.json.duel_id).verdict_registration, r.json.verdict_registration);
@@ -276,7 +309,7 @@ test('a Verdict outage queues registration independently of the Record and retri
   const secret = 'never-copy-this-header-to-disk';
   const verdict = await mockVerdict(t, () => available ? [201, { id: 'retry-ok' }] : [503, { error: secret }]);
   const env = setup(t, { VERDICT_URL: verdict.url, CF_ACCESS_CLIENT_SECRET: secret });
-  const r = await runCli([...DUEL, '--vary', 'effort', '--control', 'low', '--treatment', 'high', '--', 'echo done'], env);
+  const r = await runCli([...TWINCAST, '--vary', 'effort', '--control', 'low', '--treatment', 'high', '--', 'echo done'], env);
   assert.equal(r.code, 0, r.stderr);
   const status = r.json.verdict_registration;
   assert.equal(status.status, 'queued');
@@ -297,7 +330,7 @@ test('a Verdict outage queues registration independently of the Record and retri
 
 test('a failed arm still produces a completed experiment with both run records', async (t) => {
   const env = setup(t);
-  const r = await runCli([...DUEL, '--vary', 'prompt', '--control', 'pass', '--treatment', 'fail',
+  const r = await runCli([...TWINCAST, '--vary', 'prompt', '--control', 'pass', '--treatment', 'fail',
     '--', 'if [[ $(cat "$EVOKE_PROMPT_FILE") == fail ]]; then exit 7; fi'], env);
   assert.equal(r.code, 1, r.stderr);
   assert.deepEqual(r.json.arms.map((arm) => [arm.exit_code, arm.recorded]), [[0, true], [7, true]]);
@@ -305,12 +338,12 @@ test('a failed arm still produces a completed experiment with both run records',
   assert.deepEqual(completedEvent(r.json.duel_id), r.json);
 });
 
-test('run kinds persist in the cloud and enable an exact Duel Coverage query', async (t) => {
+test('run kinds persist in the cloud and enable an exact Twincast Coverage query', async (t) => {
   const env = setup(t);
   const base = ['run', REPO, '--json'];
   const command = ['--', 'true'];
   const before = edge.env.DB.query("SELECT COUNT(*) AS n FROM runs WHERE json_extract(meta_json, '$.run_kind') = 'build'")[0].n;
-  const message = 'Solo build runs require --solo-reason "<why>" (prefer evoke duel for builds to maintain Duel Coverage %)';
+  const message = 'Solo build runs require --solo-reason "<why>" (prefer evoke twincast for builds to maintain Twincast Coverage %)';
   for (const reason of [[], ['--solo-reason', ''], ['--solo-reason', '   ']]) {
     const r = await runCli([...base, '--kind', 'build', ...reason, ...command], env);
     assert.deepEqual([r.code, r.json.error], [2, message]);
@@ -336,7 +369,7 @@ test('run kinds persist in the cloud and enable an exact Duel Coverage query', a
     assert.equal(r.json.meta.solo_reason, undefined);
   }
 
-  const duel = await runCli([...DUEL, '--vary', 'effort', '--control', 'low', '--treatment', 'high', ...command], env);
+  const duel = await runCli([...TWINCAST, '--vary', 'effort', '--control', 'low', '--treatment', 'high', ...command], env);
   assert.equal(duel.code, 0, duel.stderr);
   const total = edge.env.DB.query("SELECT COUNT(*) AS n FROM runs WHERE json_extract(meta_json, '$.run_kind') = 'build'")[0].n;
   assert.equal(total - before, 3);

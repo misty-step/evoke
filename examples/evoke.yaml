@@ -13,7 +13,7 @@
 #   event   an exact type, a "prefix.*" pattern, or "*"
 #   repo    optional: owner/repo or owner/*
 #   filter  optional: dotted payload path -> value, or a list of allowed values
-#   action  kind run (target + cmd) | council (preset or question) | duel (target + preset, or vary/a/b)
+#   action  kind run (target + cmd) | council (preset or question) | twincast (target + preset, or vary/a/b)
 schema: evoke.rules/v1
 rules:
   # git: GitHub deliveries to /v1/webhooks/github (type is "<event>" or "<event>.<action>").
@@ -82,7 +82,7 @@ rules:
     event: verdict.regressed
     repo: acme/api
     action:
-      kind: duel
+      kind: twincast
       target: acme/api@main
       vary: skills
       a: cmd=npm test,skills=tdd

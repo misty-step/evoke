@@ -10,10 +10,10 @@ import { postVerdictDuel, verdictPayload } from './verdict.mjs';
 import { UsageError } from './errors.mjs';
 import { scrub } from './scrub.mjs';
 
-export const DUEL_FACTORS = Object.freeze(['skill', 'mcp', 'model', 'effort', 'prompt']);
+export const TWINCAST_FACTORS = Object.freeze(['skill', 'mcp', 'model', 'effort', 'prompt']);
 export const JUDGES = Object.freeze(['human', 'frontier', 'verdict:human', 'verdict:frontier']);
 const ALIASES = new Map([
-  ...[...DUEL_FACTORS, 'cmd'].map((key) => [key, key]),
+  ...[...TWINCAST_FACTORS, 'cmd'].map((key) => [key, key]),
   ['skills', 'skill'], ['mcps', 'mcp'], ['seat', 'model'], ['prompt_style', 'prompt'],
 ]);
 const LEGACY_FACTORS = ['cmd', 'seat', 'skills', 'prompt'];
@@ -82,8 +82,8 @@ export function diffArms(a, b) {
 function checkDifference(vary, control, treatment) {
   const differing = diffArms(control, treatment);
   const details = { diff_count: differing.length, differing, vary };
-  if (differing.length === 0) throw new UsageError('arms are identical (diff_count == 0); a duel needs exactly one difference', details);
-  if (differing.length > 1) throw new UsageError(`arms differ on ${differing.length} factors (${differing.join(', ')}); a duel needs diff_count == 1`, details);
+  if (differing.length === 0) throw new UsageError('arms are identical (diff_count == 0); a twincast needs exactly one difference', details);
+  if (differing.length > 1) throw new UsageError(`arms differ on ${differing.length} factors (${differing.join(', ')}); a twincast needs diff_count == 1`, details);
   if (differing[0] !== vary) throw new UsageError(`arms differ on "${differing[0]}" but --vary is "${vary}"`, details);
   return details;
 }
@@ -110,7 +110,7 @@ const VALUE_FLAGS = new Map([
   ['--profile', 'profile'], ['--profiles-file', 'profilesFile'], ['--ttl', 'ttl'], ['--env', 'env'],
 ]);
 
-export function parseDuelArgs(argv) {
+export function parseTwincastArgs(argv) {
   const dd = argv.indexOf('--');
   const flags = dd === -1 ? argv : argv.slice(0, dd);
   const cmd = dd === -1 ? [] : argv.slice(dd + 1);
@@ -128,7 +128,7 @@ export function parseDuelArgs(argv) {
       continue;
     }
     const key = ARM_FLAGS.get(flag) || SHARED_FLAGS.get(flag) || VALUE_FLAGS.get(flag);
-    if (!key) throw new UsageError(`unknown flag for evoke duel: ${flag}`);
+    if (!key) throw new UsageError(`unknown flag for evoke twincast: ${flag}`);
     if (eq === -1 && (i + 1 >= flags.length || flags[i + 1].startsWith('--'))) throw new UsageError(`${flag} needs a value`);
     const value = eq === -1 ? flags[++i] : arg.slice(eq + 1);
     if (key === 'env') {
@@ -139,7 +139,7 @@ export function parseDuelArgs(argv) {
     raw.set(key, { value, flag });
   }
   for (const key of ['repo', 'vary', ...ROLES]) {
-    if (!raw.get(key)?.value.trim()) throw new UsageError(`evoke duel needs --${key}`);
+    if (!raw.get(key)?.value.trim()) throw new UsageError(`evoke twincast needs --${key}`);
   }
   const get = (key) => raw.get(key)?.value.trim();
   const legacyAliases = raw.get('control').flag === '--a' && raw.get('treatment').flag === '--b';
@@ -152,7 +152,7 @@ export function parseDuelArgs(argv) {
   opts.judge = get('judge') ?? opts.judge;
   if (!JUDGES.includes(opts.judge)) throw new UsageError(`--judge must be one of: ${JUDGES.join(', ')}`);
   opts.hypothesis = get('hypothesis') ?? (legacy || (legacyAliases && opts.dryRun) ? `Changing ${opts.variedFactor} affects the result.` : '');
-  if (!opts.hypothesis) throw new UsageError('evoke duel needs a non-empty --hypothesis');
+  if (!opts.hypothesis) throw new UsageError('evoke twincast needs a non-empty --hypothesis');
   opts.profile = get('profile');
   opts.profilesFile = get('profilesFile');
   if (raw.has('ttl')) {
@@ -223,7 +223,8 @@ async function registerDuel(cfg, completed, results) {
   }
 }
 
-export async function runDuel(cfg, opts, io, env = process.env) {
+export async function runTwincast(cfg, opts, io, env = process.env) {
+  if (opts.variedFactor === 'mcp' && !opts.profile) throw new UsageError('--vary mcp requires --profile');
   const duelId = opts.duelId || newId('duel');
   let resolved = null;
   let resolveError = null;
@@ -259,7 +260,7 @@ export async function runDuel(cfg, opts, io, env = process.env) {
         arms: opts.legacy ? { a: legacySpec(arms.control), b: legacySpec(arms.treatment) } : arms,
         steps: [
           'Resolve one base SHA and run both arms in parallel in separate Boat VMs.',
-          'Record both build runs with the shared duel ID.',
+          'Record both build runs with the shared duel_id.',
           'Register blind results with Verdict if configured, then post duel.completed to the Record.',
         ],
       },
@@ -341,3 +342,5 @@ export async function runDuel(cfg, opts, io, env = process.env) {
   await postEvent(cfg, completed, 'duel.completed', io);
   return { exitCode: results.every((r) => r.exitCode === 0) ? 0 : 1, result: completed };
 }
+
+export { TWINCAST_FACTORS as DUEL_FACTORS, parseTwincastArgs as parseDuelArgs, runTwincast as runDuel };

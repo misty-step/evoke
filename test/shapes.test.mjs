@@ -136,12 +136,13 @@ test('duel CLI: multi-factor and identical arms exit non-zero; one factor succee
   assert.throws(() => parseDuelArgs(['--repo', 'a/b', '--vary', 'seat', '--a', 'cmd=x,seat=1', '--b', 'cmd=x,seat=2', '--judge', 'llm']), /--judge/);
 });
 
-test('duel runs two blind arms on separate VMs at one base_sha with a shared duel_id', async () => {
+test('duel alias runs legacy specs on separate VMs at one base_sha with a shared duel_id', async () => {
   const env = isolatedEnv({ EVOKE_GIT_BASE: remote.base, EVOKE_URL: edge.url, EVOKE_API_TOKEN: TEST_SECRETS.EVOKE_API_TOKEN, FAKE_BOAT_LOG_URL: edge.url });
   mkdirSync(env.FAKE_BOAT_ROOT, { recursive: true });
   const armCmd = (word) => `cmd=echo ${word} > "$EVOKE_OUT/answer.txt"; git rev-parse HEAD`;
   const r = await runCli(['duel', '--repo', 'acme/example@main', '--vary', 'cmd', '--a', armCmd('alpha'), '--b', armCmd('beta'), '--json'], env);
   assert.equal(r.code, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /deprecat|alias/i);
   const rows = edge.env.DB.query('SELECT run_id, base_sha, head_sha, evidence_status, meta_json, duel_id FROM runs WHERE duel_id = ? ORDER BY run_id', r.json.duel_id);
   assert.equal(rows.length, 2);
   assert.deepEqual(rows.map((x) => JSON.parse(x.meta_json).blind_label), ['X', 'Y']);
