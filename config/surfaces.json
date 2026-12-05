@@ -8,7 +8,7 @@
     {"id":"evoke-public","url":"https://evoke.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public"},
     {"id":"mirari-public","url":"https://mirari.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public"},
     {"id":"spellbook-public","url":"https://spellbook.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public"},
-    {"id":"auth-public","url":"https://auth.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public","extraChecks":[{"path":"/.well-known/openid-configuration","json":true}]},
+    {"id":"auth-public","url":"https://auth.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public","extraChecks":[{"path":"/api/auth/.well-known/openid-configuration","json":true}]},
     {"id":"mistystep-public","url":"https://mistystep.io/","readySelector":"main","auth":"public"}
   ]
 }

@@ -28,6 +28,12 @@ export async function startLiveSite() {
         return res.writeHead(302, { location: state.redirect, 'set-cookie': 'CF_Authorization=fixture-cookie; Path=/app; HttpOnly' }).end();
       }
       if (state.mode === 'open-red') return respond(503, 'text/html', '<main>Service unavailable</main>');
+      if (state.mode === 'actor') {
+        return respond(200, 'text/html', HTML.replace('</nav>', '</nav><span class="actor">' + id + '</span>'));
+      }
+      if (state.mode === 'reflected-secret') {
+        return respond(200, 'text/html', HTML.replace('</body>', '<iframe src="/api/identity"></iframe></body>'));
+      }
       if (authorized) res.setHeader('set-cookie', 'CF_Authorization=fixture-cookie; Path=/app; HttpOnly');
       return respond(200, 'text/html', state.mode === 'violations'
         ? HTML.replace('<script type="module" src="/app.js"></script>', '<script src="/errors.js"></script><script>void 0</script>')
@@ -46,6 +52,7 @@ export async function startLiveSite() {
     if (path === '/api/boot') {
       return respond(state.mode === 'api-denied' || !authorized ? 403 : 200, 'application/json', '{}');
     }
+    if (path === '/api/identity') return respond(200, 'text/html', '<p>' + CLIENT_SECRET + '</p>');
     if (path === '/errors.js') return respond(200, 'text/javascript',
       `document.querySelector('main').innerHTML = '<div class="overflow">Visible content<img width="30" height="30" src="/broken.png"></div>';
       console.error('fixture error'); throw new Error('fixture page error');`);
