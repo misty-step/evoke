@@ -5,6 +5,7 @@ routes = [{ pattern = "evoke.mistystep.io", custom_domain = true }]
 
 # Secrets are set with `wrangler secret put`, never committed:
 #   EVOKE_API_TOKEN, GITHUB_WEBHOOK_SECRET, SENTRY_WEBHOOK_SECRET, SCRY_WEBHOOK_SECRET
+#   SENTRY_DSN (optional error reporting)
 # For `wrangler dev`, put test values in worker/.dev.vars (gitignored).
 
 [vars]
@@ -14,6 +15,10 @@ RELEASE = "dev"
 
 [observability]
 enabled = true
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.05
 
 [[d1_databases]]
 binding = "DB"

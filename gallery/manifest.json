@@ -1,0 +1,50 @@
+{
+  "schema": "mirari.gallery/v1",
+  "screens": [
+    {
+      "id": "home",
+      "title": "Evoke home and interactive pipeline",
+      "route": "/",
+      "promise": "foundations/constraints/public-website",
+      "viewport_desktop": {
+        "path": "gallery/screens/home-desktop.png",
+        "width": 1440,
+        "height": 900,
+        "sha256": "a7c892359679ad9598e5910f7853196b3ed5f052250d94bb5b200bd0afeb1599"
+      },
+      "viewport_mobile": {
+        "path": "gallery/screens/home-phone.png",
+        "width": 390,
+        "height": 844,
+        "sha256": "bfcd9847241facc317475a703dce15f9acd45a98d053c11cd66673ca07d4520e"
+      },
+      "covers": [
+        "site"
+      ],
+      "captured_at": "2026-12-05T06:38:08.428Z",
+      "commit": "0888743e988d6135054625c1ce9464ac7066215a"
+    }
+  ],
+  "stories": [
+    {
+      "id": "record-and-audit",
+      "title": "Inspect Record costs and audit Foundations",
+      "promise": "foundations/stories/living-visual-gallery",
+      "video": {
+        "path_or_url": "gallery/walkthrough.mp4",
+        "media_type": "video/mp4",
+        "duration_sec": 44.458333,
+        "sha256": "8cb52ad1f00708026a7d11a8f1295893258c760a94b9d0ddd0e8fc42f93d4015"
+      },
+      "poster": "gallery/screens/home-desktop.png",
+      "covers": [
+        "site",
+        "bin",
+        "src",
+        "worker"
+      ],
+      "captured_at": "2026-12-05T06:38:08.428Z",
+      "commit": "0888743e988d6135054625c1ce9464ac7066215a"
+    }
+  ]
+}

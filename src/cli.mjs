@@ -1,6 +1,8 @@
 // evoke CLI dispatcher. bin/evoke.mjs is a two-line shim around main().
 
 import { loadConfig } from './config.mjs';
+import { parseCostArgs, runCost } from './cost.mjs';
+import { auditFoundations, parseFoundationsArgs } from './foundations.mjs';
 import { request } from './api.mjs';
 import { checkReadOnlySql } from './sqlguard.mjs';
 import { flushOutbox, listOutbox } from './outbox.mjs';
@@ -25,6 +27,7 @@ Usage:
   evoke run <owner/repo@ref> [--profile <name>] [--profiles-file <file>] [--skills <a,b>]
             [--mcp <a,b>] [--env <KEY>]... [--seat <name>] [--prompt <file>] [--stage <dir>]
             [--kind <build|verify|deploy|scout|canary|ops>] [--solo-reason <why>]
+            [--cost-usd <n>] [--credits-used <n>] [--cost-source <s>] [--cost-detail <json>]
             [--record] [--ttl <sec>] [--dry-run] [--json] -- <cmd...>
       --mcp <a,b>      add named MCP servers to the selected profile
       --prompt <file>  upload <file> (scrubbed) to the VM as $EVOKE_PROMPT_FILE
@@ -39,8 +42,14 @@ Usage:
   evoke council --question "..." [--chair fable|astra] [--dry-run] [--json]
   evoke twincast --repo <owner/repo@ref> --hypothesis <text> --vary <skill|mcp|model|effort|prompt>
                  --control <spec> --treatment <spec> [--judge <verdict:human|verdict:frontier|human|frontier>]
+                 [--cost-usd <n>] [--credits-used <n>] [--cost-source <s>] [--cost-detail <json>]
                  [--profile <name>] [--ttl <sec>] [--record] [--dry-run] [--json] -- <cmd...>
       --a / --b        aliases for --control / --treatment
+  evoke cost log --provider <p> --model <m> --cost-usd <n> [--credits-used <n>] [--generation-id <id>]
+                 [--repo <r>] [--run-id <id>] [--prompt-tokens <n>] [--completion-tokens <n>] [--images <n>] [--estimated] [--json]
+  evoke cost summary [--days <30>] [--daily-cap <10>] [--json]
+  evoke cost sync-juice [--daily-cap <10>] [--json]
+  evoke foundations audit [--repos <owner/repo,...>] [--record] [--json]
   evoke rules list [--all] [--source <src>] [--json]
   evoke rules add --id <id> --source <src> --event <type> [--repo <owner/repo>] --action-kind <run|council|twincast>
                   [--target <repo@ref>] [--cmd <cmd>] [--preset <p>] [--filter <path=value>]... [--json]
@@ -347,6 +356,20 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
         const { exitCode, result } = await runTwincast(cfg, opts, io, env);
         emitJson(io, result);
         return exitCode;
+      }
+      case 'cost':
+        return await runCost(cfg, parseCostArgs(rest), env, io);
+      case 'foundations': {
+        const opts = parseFoundationsArgs(rest);
+        const audit = await auditFoundations(cfg, opts, env);
+        if (opts.json) emitJson(io, audit);
+        else {
+          const columns = ['Repository', 'Status', ...audit.foundations.map((f) => f.label)];
+          io.out(formatTable(columns, audit.projects.map((p) => [p.repo, p.status, ...audit.foundations.map((f) => p.cells[f.id].status)])));
+          if (!audit.ok) io.err(`evoke: ${audit.sources.github.reason}\n`);
+          if (audit.audit_id) io.out(`Recorded audit ${audit.audit_id}\n`);
+        }
+        return audit.ok ? 0 : 1;
       }
       case 'rules': {
         const opts = parseRulesArgs(rest);

@@ -84,7 +84,8 @@ test('evoke run: clones base_sha in the VM, records evidence, ACKs before teardo
     'printf "\\x89PNG\\r\\n" > "$EVOKE_OUT/shot.png"',
     'test -f "$EVOKE_SKILLS_DIR/tdd/SKILL.md"',
   ].join('\n');
-  const r = await runCli(['run', 'acme/example@v1.0', '--record', '--seat', 'fable', '--skills', 'tdd', '--json', '--', cmd], env);
+  const r = await runCli(['run', 'acme/example@v1.0', '--record', '--seat', 'fable', '--skills', 'tdd', '--cost-usd', '0.25', '--credits-used', '2', '--cost-source', 'test-seat',
+    '--cost-detail', '{"prompt_tokens":300}', '--json', '--', cmd], env);
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.stderr.includes(gh), false, 'live stream is scrubbed');
   const rec = r.json;
@@ -100,6 +101,8 @@ test('evoke run: clones base_sha in the VM, records evidence, ACKs before teardo
   const [row] = edge.env.DB.query('SELECT * FROM runs WHERE run_id = ?', rec.run_id);
   assert.equal(row.evidence_status, 'verified');
   assert.equal(row.seat, 'fable');
+  assert.deepEqual([row.cost_usd, row.credits_used, row.cost_source, JSON.parse(row.cost_detail_json)],
+    [0.25, 2, 'test-seat', { prompt_tokens: 300 }]);
   assert.equal(row.output_text.includes(gh), false, 'stored transcript is scrubbed');
   assert.match(row.output_text, /HOME_TOKEN_PRESENT=no/, 'no API token injected into the VM');
   const notes = edge.env.DB.query("SELECT r2_key FROM artifacts WHERE filename = 'notes.log'")[0];

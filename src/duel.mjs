@@ -1,3 +1,4 @@
+import { parseRunCost, RUN_COST_FLAGS } from './cost.mjs';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ import { request } from './api.mjs';
 import { enqueue, flushOutbox } from './outbox.mjs';
 import { postVerdictDuel, verdictPayload } from './verdict.mjs';
 import { UsageError } from './errors.mjs';
-import { scrub } from './scrub.mjs';
+import { scrub, scrubValue } from './scrub.mjs';
 
 export const TWINCAST_FACTORS = Object.freeze(['skill', 'mcp', 'model', 'effort', 'prompt']);
 export const JUDGES = Object.freeze(['human', 'frontier', 'verdict:human', 'verdict:frontier']);
@@ -156,7 +157,7 @@ export function parseTwincastArgs(argv) {
       if (flag === '--record') opts.record = true;
       continue;
     }
-    const key = ARM_FLAGS.get(flag) || SHARED_FLAGS.get(flag) || VALUE_FLAGS.get(flag);
+    const key = ARM_FLAGS.get(flag) || SHARED_FLAGS.get(flag) || VALUE_FLAGS.get(flag) || RUN_COST_FLAGS.get(flag);
     if (!key) throw new UsageError(`unknown flag for evoke twincast: ${flag}`);
     if (eq === -1 && (i + 1 >= flags.length || flags[i + 1].startsWith('--'))) throw new UsageError(`${flag} needs a value`);
     const value = eq === -1 ? flags[++i] : arg.slice(eq + 1);
@@ -174,6 +175,9 @@ export function parseTwincastArgs(argv) {
   const legacyAliases = raw.get('control').flag === '--a' && raw.get('treatment').flag === '--b';
   const legacy = legacyAliases && dd === -1;
   opts.legacy = legacy;
+  for (const [flag, field] of RUN_COST_FLAGS) {
+    if (raw.has(field)) (opts.cost ??= {})[field] = parseRunCost(flag, get(field));
+  }
   opts.repo = get('repo');
   opts.vary = get('vary');
   opts.variedFactor = ALIASES.get(opts.vary);
@@ -297,6 +301,7 @@ export async function runTwincast(cfg, opts, io, env = process.env) {
       exitCode: 0,
       result: {
         dry_run: true, ...summary,
+        ...(opts.cost ? { cost_per_arm: scrubValue(opts.cost).value } : {}),
         ...(resolveError ? { resolve_error: resolveError } : {}),
         ...(Object.keys(opts.promptFiles ?? {}).length ? { prompt_files: opts.promptFiles } : {}),
         arms: opts.legacy ? { a: legacySpec(arms.control), b: legacySpec(arms.treatment) } : arms,
@@ -314,7 +319,7 @@ export async function runTwincast(cfg, opts, io, env = process.env) {
     run: {
       spec: opts.repo, resolved, cmd: opts.commands[role], seat: opts[role].model,
       model: opts[role].model, effort: opts[role].effort, skills: opts[role].skill, mcps: opts[role].mcp, prompt: opts[role].prompt,
-      profile: opts.profile, profilesFile: opts.profilesFile, envKeys: opts.envKeys,
+      profile: opts.profile, profilesFile: opts.profilesFile, envKeys: opts.envKeys, cost: opts.cost,
       record: opts.record || opts.legacy, ttl: opts.ttl, duelId, kind: 'duel_arm', runKind: 'build', flushPending: false,
       runId: opts.legacy ? `${duelId}.${labels[i]}` : newId('run'),
     },

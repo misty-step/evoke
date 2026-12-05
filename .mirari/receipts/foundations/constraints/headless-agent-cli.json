@@ -1,0 +1,33 @@
+{
+  "schema": "mirari.receipt/v1",
+  "unit": "foundations/constraints/headless-agent-cli",
+  "tier": "property",
+  "verdict": "pass",
+  "unit_blob": "8e6f3fbb8cde2e48ec505a1b00d2cd4e2f33f910",
+  "covers_hash": "b42b85b7543d2a1fc7eb4c5ede4206360d629d18e665f4cf10a08d00815bfe84",
+  "ground": {
+    ".gitignore": "8b8ca0fc81dc3a344ede95288fdee9118bbd7b61",
+    "DESIGN.md": "cddb3dbe0ed51680ba4e2cc62be4e2c891fcdad6",
+    "LICENSE": "4172ee9fc4337afa28acbd9c0cccd0dcb9853fc5",
+    "PRODUCT.md": "9ba14eb137b210c1c20e91bcb185fda0780fc4ac",
+    "README.md": "91f6b56428eb9e3ec379414c0fca589155c0ac18",
+    "bin": "79703a4bcf3b4723267116f2f0d639aa1faf2be8",
+    "examples": "8af0845508ca9deee2f3e2c5ccacb5052d86f87d",
+    "gallery": "b6ef84e51c4ba67f3ad554667f7ec47d2906997b",
+    "intent": "62b543adb7cbfb974b4413661c4fd58c1b018360",
+    "mirari.yaml": "4a5bd7c3191ee56ae6314cb6b4a01fb1d769d683",
+    "package-lock.json": "5b7940fd97122cfd0d4680baf5a850b48516de2d",
+    "package.json": "e371daaded06abb972b95492c90e0bf23bae4739",
+    "scripts": "3e570125f75262c62bca2781e421b196b719ade8",
+    "site": "0ca58379166258abc44f266b7be6e52a1c6687c5",
+    "src": "9bb8a27307806b5bc207334ec8c219bcd3a2df87",
+    "test": "7c09f3d14c280027673db4fdee38893244b046bc",
+    "worker": "26fd58b3609a8b9ea9275b6218f995a854043130"
+  },
+  "commit": "a9791da3348f8b54b75155bfea5b053d7edf5a6d",
+  "recorded_at": "2026-12-05T06:39:34Z",
+  "evidence": {
+    "tests": "gallery/verification.md#headless-cli-and-record",
+    "walkthrough": "gallery/walkthrough.mp4"
+  }
+}

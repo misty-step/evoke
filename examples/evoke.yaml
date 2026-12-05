@@ -76,6 +76,27 @@ rules:
       target: acme/api@main
       cmd: npm audit --audit-level=high
 
+  # Foundations: the dispatch runner needs evoke on PATH, GH_TOKEN and EVOKE_API_TOKEN.
+  - id: foundations-compliance
+    source: git
+    event: push
+    repo: misty-step/*
+    filter:
+      ref: [refs/heads/main, refs/heads/master]
+      deleted: false
+    action:
+      kind: run
+      target: misty-step/evoke@master
+      cmd: evoke foundations audit --record --json
+
+  - id: foundations-compliance-daily
+    source: clock
+    event: clock.daily_reflect
+    action:
+      kind: run
+      target: misty-step/evoke@master
+      cmd: evoke foundations audit --record --json
+
   # verdict: a judging service posts outcomes with POST /v1/events {"source": "verdict"}.
   - id: verdict-regression-duel
     source: verdict

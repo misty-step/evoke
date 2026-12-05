@@ -7,6 +7,7 @@
 
 import { scrub, scrubValue, isTextLike } from '../../src/scrub.mjs';
 import { checkReadOnlySql } from '../../src/sqlguard.mjs';
+import { reportError } from './sentry.mjs';
 import { sha256Hex, timingSafeEqualStr, verifyHmacSha256 } from '../../src/hash.mjs';
 import {
   EVENT_SOURCE_RE, RESERVED_SOURCES, RULE_ID_RE, RULE_SOURCES, RulesError,
@@ -119,7 +120,7 @@ const optInt = (v) => (v == null || v === '' ? null : Number.isFinite(Number(v))
 function parseRow(row) {
   const out = { ...row };
   for (const k of Object.keys(out)) {
-    if (k.endsWith('_json') && typeof out[k] === 'string') {
+    if (k.endsWith('_json') && (typeof out[k] === 'string' || out[k] === null)) {
       try { out[k.slice(0, -5)] = JSON.parse(out[k]); } catch { out[k.slice(0, -5)] = null; }
       delete out[k];
     }
@@ -156,8 +157,9 @@ async function postRun(request, env) {
 
   const res = await env.DB.prepare(
     `INSERT OR IGNORE INTO runs (run_id, kind, repo, ref, base_sha, head_sha, command, seat, skill_hashes_json, exit_code,
-       evidence_status, wall_ms, artifact_urls_json, transcript_key, host, duel_id, group_id, output_text, meta_json, redactions, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       evidence_status, wall_ms, artifact_urls_json, transcript_key, host, duel_id, group_id, output_text, meta_json, redactions, created_at,
+       cost_usd, credits_used, cost_source, cost_detail_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(
     body.run_id,
     optStr(body.kind, 32) || 'run',
@@ -180,6 +182,10 @@ async function postRun(request, env) {
     JSON.stringify(meta),
     redactions,
     optStr(body.created_at, 40) || now(),
+    numeric(body.cost_usd, 'cost_usd'),
+    numeric(body.credits_used, 'credits_used'),
+    boundedText(body.cost_source, 'cost_source', 200),
+    objectJson(body.cost_detail, 'cost_detail'),
   ).run();
   const inserted = (res.meta?.changes ?? 0) > 0;
   if (!inserted) {
@@ -203,6 +209,161 @@ async function listRuns(url, env) {
 async function getRun(id, env) {
   const row = await env.DB.prepare('SELECT * FROM runs WHERE run_id = ?').bind(id).first();
   return row ? json(parseRow(row)) : json({ error: 'not found' }, 404);
+}
+
+// ---------------------------------------------------------- cost telemetry
+
+function numeric(value, field, { required = false, integer = false } = {}) {
+  if (value == null && !required) return null;
+  if (!Number.isFinite(value) || value < 0 || (integer && !Number.isSafeInteger(value))) {
+    throw new HttpError(400, `${field} must be a non-negative ${integer ? 'safe integer' : 'number'}`);
+  }
+  return value;
+}
+
+function boundedText(value, field, max, required = false) {
+  if (value == null && !required) return null;
+  if (typeof value !== 'string' || !value.trim() || value.length > max) {
+    throw new HttpError(400, `${field} must have 1–${max} characters`);
+  }
+  return value.trim();
+}
+
+function objectJson(value, field) {
+  if (value == null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400, `${field} must be an object`);
+  return JSON.stringify(value);
+}
+
+function timestamp(value, field) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(value) || !/(Z|[+-]\d{2}:\d{2})$/i.test(value) || !Number.isFinite(Date.parse(value))) {
+    throw new HttpError(400, `${field} must be an ISO 8601 timestamp with timezone`);
+  }
+  return new Date(value).toISOString();
+}
+
+async function postCost(request, env) {
+  const { value: body } = scrubValue(await readJson(request));
+  const provider = boundedText(body.provider, 'provider', 100, true);
+  const model = boundedText(body.model, 'model', 200, true);
+  const generationId = boundedText(body.generation_id, 'generation_id', 255);
+  const runId = body.run_id ?? null;
+  if (runId !== null && (typeof runId !== 'string' || !ID_RE.test(runId))) throw new HttpError(400, 'invalid run_id');
+  if (body.estimated != null && typeof body.estimated !== 'boolean') throw new HttpError(400, 'estimated must be a boolean');
+  const id = `cost_${crypto.randomUUID()}`;
+  const at = body.created_at == null ? null : timestamp(body.created_at, 'created_at');
+  const statement = env.DB.prepare(
+    `INSERT INTO cost_events (id, run_id, repo, provider, model, generation_id, prompt_tokens, completion_tokens,
+       images_generated, cost_usd, credits_used, estimated, meta_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(provider, generation_id) WHERE generation_id IS NOT NULL DO UPDATE SET
+       run_id = COALESCE(excluded.run_id, cost_events.run_id), repo = COALESCE(excluded.repo, cost_events.repo),
+       model = excluded.model, prompt_tokens = COALESCE(excluded.prompt_tokens, cost_events.prompt_tokens),
+       completion_tokens = COALESCE(excluded.completion_tokens, cost_events.completion_tokens),
+       images_generated = COALESCE(excluded.images_generated, cost_events.images_generated),
+       cost_usd = CASE WHEN excluded.estimated = 0 OR cost_events.estimated = 1 THEN excluded.cost_usd ELSE cost_events.cost_usd END,
+       credits_used = COALESCE(excluded.credits_used, cost_events.credits_used),
+       estimated = MIN(excluded.estimated, cost_events.estimated),
+       meta_json = CASE WHEN excluded.estimated = 0 OR cost_events.estimated = 1
+                        THEN COALESCE(excluded.meta_json, cost_events.meta_json) ELSE cost_events.meta_json END,
+       created_at = COALESCE(?, cost_events.created_at)
+     RETURNING *`,
+  );
+  const row = await statement.bind(
+    id, runId, boundedText(body.repo, 'repo', 200), provider, model, generationId,
+    ...['prompt_tokens', 'completion_tokens', 'images_generated'].map((field) => numeric(body[field], field, { integer: true })),
+    numeric(body.cost_usd, 'cost_usd', { required: true }), numeric(body.credits_used, 'credits_used'),
+    Number(body.estimated === true), objectJson(body.meta, 'meta'), at ?? now(), at,
+  ).first();
+  return json({ ok: true, ...parseRow(row), estimated: Boolean(row.estimated) }, row.id === id ? 201 : 200);
+}
+
+const DAY_MS = 86_400_000;
+
+async function costSummary(url, env) {
+  const days = Number(url.searchParams.get('days') ?? 30);
+  if (!Number.isInteger(days) || days < 1 || days > 3650) throw new HttpError(400, 'days must be between 1 and 3650');
+  const cap = url.searchParams.get('daily_cap_usd') ?? env.DAILY_CAP_USD ?? '10';
+  const dailyCap = numeric(String(cap).trim() ? Number(cap) : NaN, 'daily_cap_usd', { required: true });
+  const today = new Date(`${now().slice(0, 10)}T00:00:00.000Z`);
+  const firstDay = new Date(today.getTime() - (days - 1) * DAY_MS).toISOString();
+  const tomorrow = new Date(today.getTime() + DAY_MS).toISOString();
+  // A priced run is authoritative for its linked events. An unpriced or missing run
+  // leaves each event billable, including events written before their run arrives.
+  const aggregates = `ROUND(SUM(cost_usd), 12) AS cost_usd, COUNT(*) AS count,
+    SUM(credits_used) AS credits_used, SUM(prompt_tokens) AS prompt_tokens,
+    SUM(completion_tokens) AS completion_tokens, SUM(images_generated) AS images_generated`;
+  const runUsage = (field) => `COALESCE(u.${field}, CASE
+    WHEN json_type(r.cost_detail_json, '$.${field}') = 'integer' AND (r.cost_detail_json ->> '$.${field}') >= 0
+    THEN r.cost_detail_json ->> '$.${field}' END)`;
+  const row = await env.DB.prepare(`
+    WITH linked_usage AS (
+      SELECT c.run_id, SUM(c.credits_used) AS credits_used, SUM(c.prompt_tokens) AS prompt_tokens,
+        SUM(c.completion_tokens) AS completion_tokens, SUM(c.images_generated) AS images_generated
+      FROM cost_events c JOIN runs r ON r.run_id = c.run_id WHERE r.cost_usd IS NOT NULL GROUP BY c.run_id
+    ), spend AS (
+      SELECT c.id, c.run_id, COALESCE(c.repo, r.repo) AS repo, c.provider, c.model,
+        c.generation_id, c.prompt_tokens, c.completion_tokens, c.images_generated,
+        c.cost_usd, c.credits_used, c.estimated, c.meta_json, c.created_at, 'event' AS source
+      FROM cost_events c LEFT JOIN runs r ON r.run_id = c.run_id WHERE r.cost_usd IS NULL
+      UNION ALL
+      SELECT r.run_id, r.run_id, r.repo, COALESCE(r.cost_source, 'run'), r.seat, NULL,
+        ${runUsage('prompt_tokens')}, ${runUsage('completion_tokens')}, ${runUsage('images_generated')},
+        r.cost_usd, COALESCE(r.credits_used, u.credits_used), NULL, r.cost_detail_json, r.created_at, 'run'
+      FROM runs r LEFT JOIN linked_usage u ON u.run_id = r.run_id WHERE r.cost_usd IS NOT NULL
+    ), window_spend AS (
+      SELECT * FROM spend WHERE julianday(created_at) >= julianday(?2) AND julianday(created_at) < julianday(?3)
+    ), today AS (
+      SELECT cost_usd FROM window_spend WHERE julianday(created_at) >= julianday(?1)
+    )
+    SELECT
+      (SELECT ROUND(TOTAL(cost_usd), 12) FROM today) AS today_usd,
+      (SELECT ROUND(TOTAL(cost_usd), 12) FROM window_spend) AS window_usd,
+      (SELECT ROUND(TOTAL(cost_usd), 12) FROM spend) AS all_time_usd,
+      (SELECT COUNT(*) FROM today) AS today_count,
+      (SELECT COUNT(*) FROM window_spend) AS window_count,
+      (SELECT json_group_array(json_object('provider', provider, 'cost_usd', cost_usd, 'count', count,
+        'credits_used', credits_used, 'prompt_tokens', prompt_tokens, 'completion_tokens', completion_tokens,
+        'images_generated', images_generated)) FROM (
+        SELECT provider, ${aggregates} FROM window_spend GROUP BY provider ORDER BY cost_usd DESC, provider
+      )) AS by_provider,
+      (SELECT json_group_array(json_object('repo', repo, 'cost_usd', cost_usd, 'count', count,
+        'credits_used', credits_used, 'prompt_tokens', prompt_tokens, 'completion_tokens', completion_tokens,
+        'images_generated', images_generated)) FROM (
+        SELECT repo, ${aggregates} FROM window_spend GROUP BY repo ORDER BY cost_usd DESC, repo
+      )) AS by_repo,
+      (SELECT json_group_array(json_object('id', id, 'run_id', run_id, 'repo', repo, 'provider', provider, 'model', model,
+        'generation_id', generation_id, 'prompt_tokens', prompt_tokens, 'completion_tokens', completion_tokens,
+        'images_generated', images_generated, 'cost_usd', cost_usd, 'credits_used', credits_used,
+        'estimated', estimated, 'meta', json(meta_json), 'created_at', created_at, 'source', source)) FROM (
+        SELECT * FROM window_spend ORDER BY julianday(created_at) DESC, source, id DESC LIMIT 20
+      )) AS recent
+  `).bind(today.toISOString(), firstDay, tomorrow).first();
+  return json({
+    ok: true, window_days: days, ...row, daily_cap_usd: dailyCap, cap_exceeded: row.today_usd > dailyCap,
+    by_provider: JSON.parse(row.by_provider), by_repo: JSON.parse(row.by_repo),
+    recent: JSON.parse(row.recent).map((record) => ({ ...record, estimated: record.estimated === null ? null : Boolean(record.estimated) })),
+  });
+}
+
+// ------------------------------------------------------- foundations audits
+
+async function postFoundationsAudit(request, env) {
+  const { value: snapshot } = scrubValue(await readJson(request));
+  const at = timestamp(snapshot.audited_at, 'audited_at');
+  if (snapshot.schema !== 'evoke.foundations.audit/v1' || !Array.isArray(snapshot.foundations)
+    || !Array.isArray(snapshot.projects) || snapshot.projects.length === 0 || !snapshot.counts) {
+    throw new HttpError(400, 'expected an evoke.foundations.audit/v1 snapshot with foundations, projects and counts');
+  }
+  const row = await env.DB.prepare('INSERT INTO foundations_audits (audited_at, snapshot_json) VALUES (?, ?) RETURNING seq')
+    .bind(at, JSON.stringify({ ...snapshot, audited_at: at })).first();
+  return json({ ok: true, audit_id: row.seq, audited_at: at }, 201);
+}
+
+async function latestFoundationsAudit(env) {
+  const row = await env.DB.prepare('SELECT seq, snapshot_json FROM foundations_audits ORDER BY audited_at DESC, seq DESC LIMIT 1').first();
+  if (!row) return json({ ok: false, error: 'no foundations audits recorded' }, 404);
+  return json({ ...JSON.parse(row.snapshot_json), ok: true, audit_id: row.seq });
 }
 
 // ----------------------------------------------------------------- blobs
@@ -644,7 +805,7 @@ async function health(env) {
   } catch {
     d1 = 'error';
   }
-  return json({ status: d1 === 'ok' ? 'ok' : 'degraded', service: env.SERVICE || 'evoke', environment: env.ENVIRONMENT || 'unknown', release: env.RELEASE || 'dev', d1 }, d1 === 'ok' ? 200 : 503);
+  return json({ status: d1 === 'ok' ? 'ok' : 'degraded', service: 'evoke', environment: env.ENVIRONMENT || 'unknown', release: env.RELEASE || 'dev', d1 }, d1 === 'ok' ? 200 : 503);
 }
 
 async function route(request, env) {
@@ -652,7 +813,7 @@ async function route(request, env) {
   const { pathname } = url;
   const method = request.method;
 
-  if (pathname === '/healthz') {
+  if (pathname === '/healthz' || pathname === '/api/health') {
     return method === 'GET' || method === 'HEAD' ? health(env) : json({ error: 'method not allowed' }, 405, { allow: 'GET, HEAD' });
   }
 
@@ -662,6 +823,10 @@ async function route(request, env) {
   if (pathname === '/v1' || pathname.startsWith('/v1/')) {
     if (!(await authorized(request, env))) return json({ error: 'unauthorized' }, 401, { 'www-authenticate': 'Bearer realm="evoke"' });
     const key = `${method} ${pathname}`;
+    if (key === 'POST /v1/costs') return postCost(request, env);
+    if (key === 'GET /v1/costs/summary') return costSummary(url, env);
+    if (key === 'POST /v1/foundations/audits') return postFoundationsAudit(request, env);
+    if (key === 'GET /v1/foundations/latest') return latestFoundationsAudit(env);
     if (key === 'POST /v1/runs') return postRun(request, env);
     if (key === 'GET /v1/runs') return listRuns(url, env);
     if (key === 'POST /v1/blobs') return postBlob(request, env);
@@ -690,12 +855,13 @@ async function route(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     try {
       return await route(request, env);
     } catch (err) {
       if (err instanceof HttpError) return json({ ok: false, error: err.message }, err.status);
       console.error(JSON.stringify({ level: 'error', msg: 'unhandled', error: scrub(String(err?.stack || err)).text }));
+      if (env.SENTRY_DSN && ctx) ctx.waitUntil(reportError(env, err));
       return json({ ok: false, error: 'internal error' }, 500);
     }
   },
