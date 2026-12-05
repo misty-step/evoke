@@ -166,7 +166,7 @@ Webhooks, cron ticks, studio loops, and repo audits are one primitive. An **even
 | `git` | `POST /v1/webhooks/github` (HMAC), type `push`, `pull_request.opened`, … |
 | `sentry` | `POST /v1/webhooks/sentry` (HMAC), type `issue.created`, … |
 | `feedback` | `POST /v1/webhooks/scry` (HMAC), type `feedback.created` |
-| `clock` | the Worker's cron triggers, type `clock.daily_reflect`, `clock.agy_canary` |
+| `clock` | the Worker's cron triggers, types `clock.daily_reflect`, `clock.agy_canary`, and `clock.live_watchdog` |
 | `mirari`, `verdict` | `POST /v1/events` with the bearer token and `"source": "mirari"` / `"verdict"` (any other service may use its own source name) |
 
 `git`, `sentry`, `feedback`, and `clock` are reserved: only a verified signature or the Worker's own cron can produce them.
@@ -248,7 +248,7 @@ Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` on the verify runner for
 
 On Persephone, put `evoke` and Node on the systemd user service's PATH and install with `scripts/install-watchdog-timer.sh`. Set `EVOKE_API_TOKEN` and the Access pair in the service environment or `~/.config/evoke/watchdog.env`. Keep that file private. The user manager needs to stay running across logouts for the quarter-hour timer. The `live-watchdog` rule offers a dispatch-based scheduler for a real-Chrome runner. Operate one scheduler for a given set of surfaces so recovery counts distinct ticks.
 
-A watchdog tick rechecks failures once after five seconds. Matching red and blind results open incidents. An incident resolves after two consecutive clean ticks for its surface. With `--record`, a new red appends a critical JSONL alert to `~/.local/share/supercortex/coo-alerts.jsonl` or `--alert-log <path>`. The status endpoint returns per-surface timestamps, active incidents, and a stale flag when the last tick is over 30 minutes old.
+A watchdog tick rechecks failures once after five seconds. Matching red and blind results open incidents. An incident resolves after two consecutive clean ticks for its surface. With `--record`, the CLI records the tick through `POST /v1/watchdog/runs` and appends a critical JSONL alert for a new red to `~/.local/share/supercortex/coo-alerts.jsonl` or `--alert-log <path>`. `GET /v1/watchdog/status` returns per-surface timestamps, active incidents, and a stale flag when the last tick is over 30 minutes old.
 
 Configure `--triage-cmd` or `EVOKE_WATCHDOG_TRIAGE_CMD` with a trusted D-187 read/PR-only hook. It runs only for a newly opened red after a per-surface cooldown (120 minutes by default). On Linux it runs for up to two minutes under Bubblewrap with a temporary home, isolated process namespace, and no inherited credentials or host checkout. The hook receives `EVOKE_SURFACE_ID`, `EVOKE_INCIDENT_ID`, and `EVOKE_TRIAGE_RUN_ID`. A PR-writing hook must use a separately authorized PR-only integration.
 
@@ -312,7 +312,7 @@ evoke sql "SELECT ref_id FROM record_fts WHERE record_fts MATCH 'sqlite' AND kin
 
 ## The edge Worker and the Record
 
-[`worker/`](worker/) is one Cloudflare Worker (`evoke.mistystep.io`) with D1 (`evoke-record`), R2 (`evoke-blobs`), static assets from [`site/`](site/), and two crons.
+[`worker/`](worker/) is one Cloudflare Worker (`evoke.mistystep.io`) with D1 (`evoke-record`), R2 (`evoke-blobs`), static assets from [`site/`](site/), and three crons.
 
 | Route | Auth | |
 | --- | --- | --- |
@@ -333,7 +333,9 @@ evoke sql "SELECT ref_id FROM record_fts WHERE record_fts MATCH 'sqlite' AND kin
 | `POST /v1/webhooks/github` | HMAC `X-Hub-Signature-256` | source `git` |
 | `POST /v1/webhooks/sentry` | HMAC `Sentry-Hook-Signature` | source `sentry` |
 | `POST /v1/webhooks/scry` | HMAC `X-Scry-Signature` | source `feedback`, e.g. `feedback.created` |
-| cron `30 8 * * *` / `0 */6 * * *` | | source `clock`: `clock.daily_reflect` / `clock.agy_canary` events |
+| cron `30 8 * * *` | | Emits `clock.daily_reflect` from source `clock` |
+| cron `0 */6 * * *` | | Emits `clock.agy_canary` from source `clock` |
+| cron `*/15 * * * *` | | Emits `clock.live_watchdog` from source `clock` |
 
 The bearer token and HMAC signatures are compared in constant time. A missing server secret fails closed with 503. Every other GET is served from `site/` with a strict CSP, `nosniff`, `X-Frame-Options: DENY`, and `strict-origin-when-cross-origin`.
 

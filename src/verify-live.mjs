@@ -337,12 +337,17 @@ export async function launchChrome(env) {
   delete process.env.PWDEBUGIMPL;
   const { chromium } = await import('playwright');
   const keys = ['PATH', 'HOME', 'USER', 'LANG', 'LC_ALL', 'TMPDIR', 'DISPLAY', 'XAUTHORITY',
-    'XDG_RUNTIME_DIR', 'WAYLAND_DISPLAY', 'DBUS_SESSION_BUS_ADDRESS'];
-  const browserEnv = Object.fromEntries(keys.filter((key) => env[key]).map((key) => [key, env[key]]));
+    'XDG_RUNTIME_DIR', 'WAYLAND_DISPLAY'];
+  const browserEnv = {
+    ...Object.fromEntries(keys.filter((key) => env[key]).map((key) => [key, env[key]])),
+    // A locked desktop keyring can block Chrome startup past TIMEOUT.
+    DBUS_SESSION_BUS_ADDRESS: '/dev/null',
+  };
   return chromium.launch({
     channel: 'chrome',
     ...(env.EVOKE_CHROME_EXECUTABLE ? { executablePath: env.EVOKE_CHROME_EXECUTABLE } : {}),
     headless: env.EVOKE_CHROME_HEADED !== '1',
+    args: ['--disable-features=UseFreedesktopSecretKeyProvider,DbusSecretPortal'],
     env: browserEnv,
     timeout: TIMEOUT,
   });

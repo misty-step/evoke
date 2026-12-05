@@ -112,6 +112,19 @@ test('Chrome fails on console errors, uncaught exceptions, CSP violations, undec
   for (const kind of ['console', 'pageerror', 'csp', 'image', 'overflow']) assert.ok(flags.has(kind), run.stdout);
 });
 
+test('real Chrome passes when the verifier inherits a D-Bus session address', { timeout: 25_000 }, async (t) => {
+  const site = await startLiveSite();
+  t.after(site.close);
+  site.state.broken = false;
+  const env = isolatedEnv({
+    DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS || 'unix:path=/run/user/1000/bus',
+    CF_ACCESS_CLIENT_ID: CLIENT_ID, CF_ACCESS_CLIENT_SECRET: CLIENT_SECRET,
+  });
+  const run = await runCli(['verify-live', '--url', site.url + '/app', '--auth', 'cloudflare-access', '--json'], env);
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+  assert.equal(run.json.overall_status, 'PASS');
+});
+
 test('missing Chrome fails closed as runner error', async (t) => {
   const site = await startLiveSite();
   t.after(site.close);
