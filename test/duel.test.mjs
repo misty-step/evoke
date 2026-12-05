@@ -307,6 +307,18 @@ test('unwired Verdict is recorded honestly and both build arms succeed', async (
   assert.ok(r.json.arms.every((arm) => arm.recorded && arm.evidence_status === 'none'));
 });
 
+test('Twincast records runner-only human arms without posting or queueing a Verdict duel', async (t) => {
+  const verdict = await mockVerdict(t, () => [201, { id: 'unexpected' }]);
+  const env = setup(t, { VERDICT_URL: verdict.url });
+  const result = await runCli([...TWINCAST, '--vary', 'effort', '--control', 'low', '--treatment', 'high',
+    '--', `echo '{"exitCode":0,"type":"exit"}'`], env);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.json.verdict_registration.status, 'rejected');
+  assert.match(result.json.verdict_registration.reason, /human arm A.*raw runner output/);
+  assert.equal(verdict.requests.length, 0);
+  assert.deepEqual(completedEvent(result.json.duel_id), result.json);
+});
+
 test('a Verdict outage queues registration independently of the Record and retries without persisting credentials', async (t) => {
   let available = false;
   const secret = 'never-copy-this-header-to-disk';
