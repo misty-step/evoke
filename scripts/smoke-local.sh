@@ -30,6 +30,7 @@ auth=(-H "authorization: Bearer $TOKEN" -H 'content-type: application/json')
 fake="ghp_$(printf 'Ab1%.0s' $(seq 1 12))"
 
 check "GET /healthz" 200 "$(code "$BASE/healthz")"
+check "GET /api/health" 200 "$(code "$BASE/api/health")"
 check "POST /v1/runs without token" 401 "$(code -X POST "$BASE/v1/runs" -d '{}')"
 check "POST /v1/runs" 201 "$(code "${auth[@]}" -X POST "$BASE/v1/runs" -d "{\"run_id\":\"run_smoke\",\"repo\":\"acme/example\",\"command\":\"echo $fake\",\"exit_code\":0}")"
 stored="$(curl -s "${auth[@]}" -X POST "$BASE/v1/sql" -d '{"sql":"SELECT command FROM runs WHERE run_id = '"'"'run_smoke'"'"'"}')"
@@ -48,7 +49,11 @@ check "cron trigger" 200 "$(code "$BASE/__scheduled?cron=30+8+*+*+*")"
 ROOT="$(cd .. && pwd)"
 evoke() { EVOKE_URL="$BASE" EVOKE_API_TOKEN="$TOKEN" EVOKE_CONFIG_DIR="$STATE/cfg" EVOKE_STATE_DIR="$STATE/cli" node "$ROOT/bin/evoke.mjs" "$@"; }
 jget() { node -pe "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); $1"; }
-check "rules apply (v1 x7)" 7 "$(evoke rules apply -f "$ROOT/examples/evoke.yaml" --json | jget 'd.appended')"
+cost_body='{"provider":"example","model":"demo","generation_id":"smoke","cost_usd":0.42,"images_generated":1}'
+check "cost event inserted" 201 "$(code "${auth[@]}" -X POST "$BASE/v1/costs" -d "$cost_body")"
+check "cost event upserted" 200 "$(code "${auth[@]}" -X POST "$BASE/v1/costs" -d "$cost_body")"
+check "cost summary uses one row" '0.42:1' "$(evoke cost summary --json | jget 'd.today_usd + ":" + d.today_count')"
+check "rules apply (v1 x9)" 9 "$(evoke rules apply -f "$ROOT/examples/evoke.yaml" --json | jget 'd.appended')"
 check "rules apply again is a no-op" 0 "$(evoke rules apply -f "$ROOT/examples/evoke.yaml" --json | jget 'd.appended')"
 sed 's/cmd: npm test$/cmd: npm run test:ci/' "$ROOT/examples/evoke.yaml" >"$STATE/modified.yaml"
 check "modified apply appends v2" "update:2" "$(evoke rules apply -f "$STATE/modified.yaml" --json | jget 'd.changes.filter(c => c.change !== "unchanged").map(c => c.change + ":" + c.version).join()')"
@@ -67,8 +72,8 @@ body='{"type":"feedback.created","id":"fb_rules2","repo":"acme/web","feedback":{
 sig="$(printf '%s' "$body" | openssl dgst -sha256 -hmac "$SCRY" | awk '{print $NF}')"
 check "disabled rule skipped" "none" "$(curl -s -X POST "$BASE/v1/webhooks/scry" -H "x-scry-signature: sha256=$sig" -d "$body" | jget 'd.dispatches.map(x => x.rule_id).join() || "none"')"
 code "$BASE/__scheduled?cron=30+8+*+*+*" >/dev/null
-check "clock tick dispatches" "nightly-dependency-audit" "$(evoke sql "SELECT d.rule_id FROM rule_dispatches d JOIN events e ON e.seq = d.event_seq WHERE e.source = 'clock'" --json | jget 'd.rows.map(r => r[0]).join()')"
-check "dispatches queryable" "4" "$(evoke sql "SELECT count(*) FROM rule_dispatches WHERE status = 'queued'" --json | jget 'd.rows[0][0]')"
+check "clock tick dispatches" "foundations-compliance-daily,nightly-dependency-audit" "$(evoke sql "SELECT d.rule_id FROM rule_dispatches d JOIN events e ON e.seq = d.event_seq WHERE e.source = 'clock' ORDER BY d.rule_id" --json | jget 'd.rows.map(r => r[0]).join()')"
+check "dispatches queryable" "5" "$(evoke sql "SELECT count(*) FROM rule_dispatches WHERE status = 'queued'" --json | jget 'd.rows[0][0]')"
 check "rules in FTS5" 200 "$(code "${auth[@]}" -X POST "$BASE/v1/sql" -d "{\"sql\":\"SELECT ref_id FROM record_fts WHERE kind = 'rule' AND record_fts MATCH 'audit'\"}")"
 check "GET /llms.txt" 200 "$(code "$BASE/llms.txt")"
 check "GET /index.md" 200 "$(code "$BASE/index.md")"
