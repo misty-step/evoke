@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { isolatedEnv, runCli } from './helpers/cli.mjs';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { blindText, postVerdictDuel, verdictPayload } from '../src/verdict.mjs';
+import { addVerdictCandidates, blindText, initiativeDeck, postVerdictDuel, verdictPayload } from '../src/verdict.mjs';
 
 const hypothesis = 'mistystep.io Gen-2 dual-track studio redesign vs structured spec';
 const summary = {
@@ -119,4 +122,151 @@ test('human duel POST sends blind prose, screenshots, walkthrough and live previ
   });
   assert.deepEqual(requests[1].body.arm_b_manifest.payload.media, { images: [image] });
   assert.deepEqual(requests[2].body.arm_b_manifest.payload.links, []);
+});
+
+async function initiativeServer(t) {
+  const calls = [];
+  const decks = [{ id: 'landing/default', list: 'landing', title: 'Editorial landing', kind: 'ranking',
+    entries: 5, unjudged: 10, href: '/app/judge/landing/default' },
+  { id: 'duel-1', title: 'Homepage duel', kind: 'duel', entries: 2, unjudged: 1, href: '/app/duel/duel-1' }];
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = raw ? JSON.parse(raw) : undefined;
+    calls.push({ method: req.method, path: req.url, body, headers: req.headers });
+    const data = req.method === 'GET' ? { decks }
+      : req.url === '/api/lists' ? { list: body, lens: {}, href: '/app/judge/landing/default', rank_href: '/app/rank/landing' }
+        : { items: body.candidates, count: body.candidates.length };
+    res.writeHead(req.method === 'GET' || body?.id ? 200 : 201, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(data));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const env = isolatedEnv({ VERDICT_URL: url, EVOKE_API_TOKEN: 'edge-token',
+    CF_ACCESS_CLIENT_ID: 'verdict-client', CF_ACCESS_CLIENT_SECRET: 'verdict-secret' });
+  t.after(() => rmSync(dirname(env.EVOKE_STATE_DIR), { recursive: true, force: true }));
+  return { calls, decks, url, cli: (args) => runCli(['verdict', ...args], env), dir: dirname(env.EVOKE_STATE_DIR) };
+}
+
+test('Verdict CLI creates a named initiative and lists rankings and duels', async (t) => {
+  const { calls, cli, decks, url } = await initiativeServer(t);
+  const created = await cli(['deck-create', '--id', 'landing', '--title', 'Editorial landing', '--json']);
+  assert.equal(created.code, 0, created.stderr || created.stdout);
+  assert.deepEqual(created.json.list, { id: 'landing', title: 'Editorial landing',
+    question: 'Which is better?', kind: 'visual', blind: true });
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].path, '/api/lists');
+  const open = await cli(['deck-create', '--title', 'Copy review', '--kind', 'text', '--open',
+    '--question', 'Which reads better?', '--description', 'Homepage copy', '--json']);
+  assert.equal(open.code, 0, open.stdout);
+  assert.deepEqual(open.json.list, { title: 'Copy review', kind: 'text', blind: false,
+    question: 'Which reads better?', description: 'Homepage copy' });
+  for (const title of ['', 'A - B!', 'Build comparison']) {
+    const bad = await cli(['deck-create', '--title', title, '--json']);
+    assert.equal(bad.code, 2, bad.stdout);
+    assert.match(bad.json.error, /Deck title/);
+  }
+  const listing = await cli(['decks']);
+  assert.match(listing.stdout, /landing\)  ranking  5 candidates  10 unjudged pairs/);
+  assert.match(listing.stdout, /duel-1\)  duel  2 candidates  1 unjudged pairs/);
+  assert.ok(listing.stdout.includes(`${url}/app/judge/landing/default`));
+  assert.deepEqual((await cli(['decks', '--json'])).json, { decks });
+  assert.deepEqual(calls.map(({ method, path }) => [method, path]),
+    [['POST', '/api/lists'], ['POST', '/api/lists'], ['GET', '/api/decks'], ['GET', '/api/decks']]);
+  for (const { headers } of calls) {
+    assert.equal(headers['cf-access-client-id'], 'verdict-client');
+    assert.equal(headers['cf-access-client-secret'], 'verdict-secret');
+    assert.equal(headers.authorization, undefined);
+  }
+});
+
+test('Verdict CLI sends rich visual candidates and repeated adds to the same deck', async (t) => {
+  const { calls, cli } = await initiativeServer(t);
+  const asset = (name) => `https://assets.example/a/${name}`;
+  const reply = await cli(['add-candidate', '--deck', 'landing', '--id', 'cand-01', '--title', 'Visual candidate',
+    '--body', 'A calm editorial composition.', '--desktop', asset('desktop-light.png'),
+    '--desktop-dark', asset('desktop-dark.png'), '--mobile', asset('phone.png'), '--video', asset('walkthrough.mp4'),
+    '--preview', asset('preview.html'), '--image', asset('detail.png'), '--image', asset('section.png'),
+    '--label', 'Linen Design + Codex (v1)', '--engine', 'linen', '--model', 'linen-design-v1',
+    '--cost-usd', '0.19', '--run-id', 'run_abc', '--artifact-url', asset('linen'), '--json']);
+  assert.equal(reply.code, 0, reply.stdout);
+  assert.deepEqual(calls[0].body.candidates, [{
+    id: 'cand-01', title: 'Visual candidate', body: 'A calm editorial composition.',
+    media: { desktop: asset('desktop-light.png'), desktop_dark: asset('desktop-dark.png'), mobile: asset('phone.png'),
+      video: asset('walkthrough.mp4'), preview_url: asset('preview.html'), images: [asset('detail.png'), asset('section.png')] },
+    provenance: { label: 'Linen Design + Codex (v1)', engine: 'linen', model: 'linen-design-v1',
+      cost_usd: 0.19, run_id: 'run_abc', artifact_url: asset('linen') },
+  }]);
+  assert.equal(reply.json.count, 1);
+  const repeated = await cli(['add-candidate', '--deck', 'landing', '--title', 'A Claude design', '--open',
+    '--desktop', 'https://assets.example/claude.png']);
+  assert.equal(repeated.code, 0, repeated.stderr);
+  assert.match(repeated.stdout, /Added 1 candidate to landing/);
+  assert.deepEqual(calls.map(({ method, path }) => [method, path]),
+    Array(2).fill(['POST', '/api/lists/landing/items']));
+});
+
+test('Verdict rejects invalid candidate flags and blind provenance locally', async (t) => {
+  const { calls, cli } = await initiativeServer(t);
+  const base = ['add-candidate', '--deck', 'landing', '--json'];
+  const goodMedia = ['--desktop', 'https://assets.example/neutral.png'];
+  for (const [args, error] of [
+    [['--title', 'Build result', ...goodMedia], /human-readable/],
+    [['--body', '{"exitCode":0}', ...goodMedia], /raw runner/],
+    [['--body', '{"stderrOffset":42}', ...goodMedia], /raw runner/],
+    [['--body', '{"type": "exit"}', '--open', ...goodMedia], /raw runner/],
+    [['--body', 'Short prose'], /at least 12/],
+    [[], /at least 12/],
+    [['--desktop', 'javascript:alert(1)'], /HTTP/],
+    [['--desktop-dark', 'https://assets.example/%2563odex.png'], /provenance/],
+    [['--preview', 'https://assets.example/linen-design.html'], /provenance/],
+    [['--image', 'https://assets.example/tryjuice.png'], /provenance/],
+    [['--desktop', 'https://assets.example/gpt-next.png'], /provenance/],
+    [['--engine', 'custom-engine', '--body', 'The custom_engine layout.', ...goodMedia], /provenance/],
+    [['--model', 'unnamed-model', '--desktop', 'https://assets.example/unnamed-model.png'], /provenance/],
+    [['--label', 'Secret Designer', '--title', 'Secret Designer draft', ...goodMedia], /provenance/],
+  ]) {
+    const reply = await cli([...base, ...args]);
+    assert.equal(reply.code, 2, reply.stdout || reply.stderr);
+    assert.match(reply.json.error, error);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('Verdict CLI sends batches of 5, 10 and 20 and validates the whole batch before POST', async (t) => {
+  const { calls, cli, dir } = await initiativeServer(t);
+  const file = join(dir, 'candidates.json');
+  const base = ['add-candidate', '--deck', 'landing', '--file', file, '--json'];
+  for (const size of [5, 10, 20]) {
+    const candidates = Array.from({ length: size }, (_, i) => ({
+      id: `cand-${i}`, title: 'Visual candidate', media: { desktop: `https://assets.example/${i}.png` },
+    }));
+    writeFileSync(file, JSON.stringify({ candidates }));
+    const reply = await cli(base);
+    assert.equal(reply.code, 0, reply.stdout);
+    assert.equal(reply.json.count, size);
+    assert.deepEqual(calls.at(-1).body, { candidates });
+    candidates.at(-1).title = 'Gemini design';
+    writeFileSync(file, JSON.stringify({ candidates }));
+    assert.equal((await cli(base)).code, 2);
+  }
+  assert.deepEqual(calls.map(({ path, body }) => [path, body.candidates.length]),
+    [5, 10, 20].map((size) => ['/api/lists/landing/items', size]));
+});
+
+test('initiative defaults and batch validation apply to direct callers before any HTTP request', async () => {
+  assert.deepEqual(initiativeDeck({ title: '  Landing review  ' }), {
+    title: 'Landing review', question: 'Which is better?', description: undefined, kind: 'visual', blind: true,
+  });
+  const clean = { id: 'cand-1', title: 'Candidate', body: 'A clear editorial layout.' };
+  const create = { title: 'Landing review' };
+  await assert.rejects(addVerdictCandidates({}, '../other', [clean]), { name: 'UsageError', message: /slug/ });
+  await assert.rejects(addVerdictCandidates({}, 'landing', [clean, clean], { create }), {
+    name: 'UsageError', message: /unique/,
+  });
+  await assert.rejects(addVerdictCandidates({}, 'landing', [
+    { ...clean, provenance: { label: 'Private Designer' } },
+    { ...clean, id: 'cand-2', media: { images: ['https://assets.example/private-designer/screen.png'] } },
+  ], { create }), { name: 'UsageError', message: /provenance/ });
 });

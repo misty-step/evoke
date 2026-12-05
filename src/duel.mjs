@@ -7,7 +7,9 @@ import { resolveRemoteRef } from './git.mjs';
 import { commandString, executeRun, prepareRunInputs, readPromptFile } from './run.mjs';
 import { request } from './api.mjs';
 import { enqueue, flushOutbox } from './outbox.mjs';
-import { blindedHypothesis, postVerdictDuel, verdictPayload } from './verdict.mjs';
+import {
+  addVerdictCandidates, blindedHypothesis, deckSlug, initiativeDeck, postVerdictDuel, twincastCandidates, verdictPayload,
+} from './verdict.mjs';
 import { UsageError } from './errors.mjs';
 import { scrub, scrubValue } from './scrub.mjs';
 
@@ -137,6 +139,7 @@ const SHARED_FLAGS = new Map([
 ]);
 const VALUE_FLAGS = new Map([
   ['--repo', 'repo'], ['--vary', 'vary'], ['--hypothesis', 'hypothesis'], ['--judge', 'judge'],
+  ['--deck', 'deck'], ['--deck-title', 'deckTitle'],
   ['--profile', 'profile'], ['--profiles-file', 'profilesFile'], ['--ttl', 'ttl'], ['--env', 'env'],
 ]);
 
@@ -186,6 +189,11 @@ export function parseTwincastArgs(argv) {
   if (!JUDGES.includes(opts.judge)) throw new UsageError(`--judge must be one of: ${JUDGES.join(', ')}`);
   opts.hypothesis = get('hypothesis') ?? (legacy || (legacyAliases && opts.dryRun) ? `Changing ${opts.variedFactor} affects the result.` : '');
   if (!opts.hypothesis) throw new UsageError('evoke twincast needs a non-empty --hypothesis');
+  if (raw.has('deck')) opts.deck = deckSlug(get('deck'));
+  if (raw.has('deckTitle')) {
+    if (!opts.deck) throw new UsageError('--deck-title requires --deck');
+    opts.deckCreate = initiativeDeck({ id: opts.deck, title: get('deckTitle') });
+  }
   opts.profile = get('profile');
   opts.profilesFile = get('profilesFile');
   if (raw.has('ttl')) {
@@ -268,6 +276,19 @@ async function registerDuel(cfg, completed, results) {
   }
 }
 
+async function registerDeck(cfg, opts, completed, results) {
+  const deck = opts.deck;
+  if (!cfg.verdictUrl) return { status: 'unwired', deck, reason: 'VERDICT_URL is unset' };
+  try {
+    const candidates = twincastCandidates(completed, results);
+    if (randomBytes(1)[0] & 1) candidates.reverse();
+    const { count } = await addVerdictCandidates(cfg, deck, candidates, { create: opts.deckCreate });
+    return { status: 'registered', deck, count };
+  } catch (err) {
+    return { status: err instanceof UsageError || err.retryable === false ? 'rejected' : 'failed', deck, reason: err.message };
+  }
+}
+
 export async function runTwincast(cfg, opts, io, env = process.env) {
   if (opts.variedFactor === 'mcp' && !opts.profile) throw new UsageError('--vary mcp requires --profile');
   const duelId = opts.duelId || newId('duel');
@@ -283,6 +304,7 @@ export async function runTwincast(cfg, opts, io, env = process.env) {
   const summary = {
     duel_id: duelId, repo: opts.repo, base_sha: resolved?.base_sha ?? null, resolved_ref: resolved?.resolved_ref ?? null,
     hypothesis: scrub(opts.hypothesis).text, vary: opts.vary, varied_factor: opts.variedFactor,
+    ...(opts.deck && { deck: opts.deck }),
     diff_count: opts.check.diff_count, judge: opts.judge, profile: opts.profile ?? null, run_kind: 'build',
   };
 
@@ -308,7 +330,8 @@ export async function runTwincast(cfg, opts, io, env = process.env) {
         steps: [
           'Resolve one base SHA and run both arms in parallel in separate Boat VMs.',
           'Record both build runs with the shared duel_id.',
-          'Register blind results with Verdict if configured, then post duel.completed to the Record.',
+          opts.deck ? 'Collect visual artifacts and submit both arms to the Verdict deck, then post duel.completed.'
+            : 'Register blind results with Verdict if configured, then post duel.completed to the Record.',
         ],
       },
     };
@@ -320,7 +343,7 @@ export async function runTwincast(cfg, opts, io, env = process.env) {
       spec: opts.repo, resolved, cmd: opts.commands[role], seat: opts[role].model,
       model: opts[role].model, effort: opts[role].effort, skills: opts[role].skill, mcps: opts[role].mcp, prompt: opts[role].prompt,
       profile: opts.profile, profilesFile: opts.profilesFile, envKeys: opts.envKeys, cost: opts.cost,
-      record: opts.record || opts.legacy, ttl: opts.ttl, duelId, kind: 'duel_arm', runKind: 'build', flushPending: false,
+      record: Boolean(opts.deck) || opts.record || opts.legacy, verdictMedia: Boolean(opts.deck), ttl: opts.ttl, duelId, kind: 'duel_arm', runKind: 'build', flushPending: false,
       runId: opts.legacy ? `${duelId}.${labels[i]}` : newId('run'),
     },
   }));
@@ -343,7 +366,7 @@ export async function runTwincast(cfg, opts, io, env = process.env) {
     return cleanFactors({ ...map, cmd: commandString(arms[i].run.cmd.map((arg) => redact(arg).text)) }, redact);
   });
 
-  if (cfg.verdictUrl) blindedHypothesis(summary.hypothesis, summary.varied_factor, factors);
+  if (cfg.verdictUrl && !opts.deck) blindedHypothesis(summary.hypothesis, summary.varied_factor, factors);
 
   await flushOutbox(cfg).catch(() => {});
   const results = await Promise.all(arms.map(async ({ role, label, run }, i) => {
@@ -383,13 +406,15 @@ export async function runTwincast(cfg, opts, io, env = process.env) {
     ? { ...legacyKey, a: legacySpec(factors[0]), b: legacySpec(factors[1]), verdict_slots: slots }
     : slots;
   saveBlindKey(cfg, duelId, { ...key, runs: Object.fromEntries(completed.arms.map((arm) => [arm.arm, arm.run_id])) });
-  completed.verdict_registration = await registerDuel(cfg, completed, results);
+  completed.verdict_registration = opts.deck ? await registerDeck(cfg, opts, completed, results)
+    : await registerDuel(cfg, completed, results);
   if (opts.legacy) {
     const ready = { ...summary, arms: completed.arms.map(({ label, run_id }) => ({ label, run_id })).sort((a, b) => a.label.localeCompare(b.label)) };
     await postEvent(cfg, ready, 'duel.ready', io);
   }
   await postEvent(cfg, completed, 'duel.completed', io);
-  return { exitCode: results.every((r) => r.exitCode === 0) ? 0 : 1, result: completed };
+  const registered = !opts.deck || completed.verdict_registration.status === 'registered';
+  return { exitCode: registered && results.every((r) => r.exitCode === 0) ? 0 : 1, result: completed };
 }
 
 export { TWINCAST_FACTORS as DUEL_FACTORS, parseTwincastArgs as parseDuelArgs, runTwincast as runDuel };

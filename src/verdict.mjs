@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
+import { parseRunCost } from './cost.mjs';
 import { ApiError, request } from './api.mjs';
 import { UsageError } from './errors.mjs';
 import { sha256Hex } from './hash.mjs';
@@ -74,32 +78,38 @@ function safeUrl(href, patterns) {
   return null;
 }
 
-function visualEvidence(arm, result, declared) {
+function visualEvidence(arm, result, declared, focused = false) {
   const record = result?.record;
   const patterns = declaredPatterns(declared);
   const media = {};
   const links = new Map();
   function add(href, filename, slot) {
     const url = safeUrl(href, patterns);
+    if (focused && !blindVisible(href, patterns)) return;
     if (!url || links.has(href) || links.size >= 12) return;
     const name = filename ?? url.pathname;
+    if (focused && !slot && /\.html?$/i.test(name)) slot = 'preview_url';
     const kind = slot === 'preview_url' ? 'link' : VIDEO.test(name) ? 'video' : IMAGE.test(name) ? 'image' : null;
     if (!kind && !slot) return;
     const field = slot ?? (kind === 'video' ? 'video'
       : /(?:^|[\W_])mobile(?:[\W_]|$)/i.test(name) ? 'mobile'
         : /(?:^|[\W_])(?:desktop|light|dark)(?:[\W_]|$)/i.test(name) ? 'desktop' : 'images');
-    if (field === 'desktop' || field === 'images') (media[field] ??= []).push(href);
+    if (focused && ['desktop', 'desktop_dark'].includes(field)) {
+      const desktop = field === 'desktop_dark' || /(?:^|[\W_])dark(?:[\W_]|$)/i.test(name) ? 'desktop_dark' : 'desktop';
+      if (!media[desktop]) media[desktop] = href;
+      else (media.images ??= []).push(href);
+    } else if (field === 'desktop' || field === 'images') (media[field] ??= []).push(href);
     else if (!media[field]) media[field] = href;
     else if (field === 'mobile') (media.images ??= []).push(href);
     const desktopLabel = /(?:^|[\W_])dark(?:[\W_]|$)/i.test(name) ? 'Desktop screenshot (dark)'
       : /(?:^|[\W_])light(?:[\W_]|$)/i.test(name) ? 'Desktop screenshot (light)' : 'Desktop screenshot';
-    const label = { desktop: desktopLabel, mobile: 'Mobile screenshot', images: 'Screenshot',
+    const label = { desktop: desktopLabel, desktop_dark: 'Desktop screenshot (dark)', mobile: 'Mobile screenshot', images: 'Screenshot',
       video: 'Walkthrough video', preview_url: 'Live preview' }[field];
     links.set(href, { href, label, kind: kind ?? (field === 'video' ? 'video' : 'image') });
   }
   for (const source of [arm, result, record, record?.meta]) {
     const explicit = source?.media;
-    for (const slot of ['desktop', 'mobile', 'video', 'images', 'preview_url']) {
+    for (const slot of focused ? DECK_MEDIA : ['desktop', 'mobile', 'video', 'images', 'preview_url']) {
       const value = explicit?.[slot] ?? (slot === 'preview_url' ? source?.preview_url : undefined);
       for (const href of Array.isArray(value) ? value : [value]) add(href, undefined, slot);
     }
@@ -111,7 +121,9 @@ function visualEvidence(arm, result, declared) {
     const filename = artifact?.filename;
     add(href, filename, artifact?.kind === 'preview' ? 'preview_url' : undefined);
   }
-  for (const href of record?.artifact_urls ?? []) add(href);
+  if (!focused || !record?.artifacts?.length) {
+    for (const href of record?.artifact_urls ?? []) add(href);
+  }
   return links.size ? { media, links: [...links.values()] } : {};
 }
 
@@ -187,6 +199,16 @@ export async function verdictPayload(summary, results) {
   };
 }
 
+function verdictRequest(cfg, method, path, json) {
+  if (!cfg.verdictUrl) throw new ApiError('VERDICT_URL is unset');
+  const headers = {};
+  if (cfg.verdictClientId) headers['CF-Access-Client-Id'] = cfg.verdictClientId;
+  if (cfg.verdictClientSecret) headers['CF-Access-Client-Secret'] = cfg.verdictClientSecret;
+  return request({ url: cfg.verdictUrl, timeoutMs: cfg.timeoutMs }, method, path, {
+    json, headers, auth: false, redirect: 'error',
+  });
+}
+
 export async function postVerdictDuel(cfg, payload) {
   if (payload.lane === 'human') {
     for (const key of ['arm_a_manifest', 'arm_b_manifest']) {
@@ -198,12 +220,7 @@ export async function postVerdictDuel(cfg, payload) {
     }
   }
   if (!cfg.verdictUrl) throw new ApiError('VERDICT_URL is unset');
-  const headers = {};
-  if (cfg.verdictClientId) headers['CF-Access-Client-Id'] = cfg.verdictClientId;
-  if (cfg.verdictClientSecret) headers['CF-Access-Client-Secret'] = cfg.verdictClientSecret;
-  const send = (json) => request({ url: cfg.verdictUrl, timeoutMs: cfg.timeoutMs }, 'POST', '/api/duels', {
-    json, headers, auth: false, redirect: 'error',
-  });
+  const send = (json) => verdictRequest(cfg, 'POST', '/api/duels', json);
   let res;
   try {
     try {
@@ -231,4 +248,213 @@ export async function postVerdictDuel(cfg, payload) {
     throw new ApiError('Verdict did not acknowledge the twincast');
   }
   return res;
+}
+
+const CANDIDATE_FIELDS = ['id', 'title', 'body', 'media', 'provenance'];
+const PROVENANCE_FIELDS = ['label', 'engine', 'model', 'cost_usd', 'run_id', 'artifact_url'];
+const DECK_MEDIA = ['desktop', 'desktop_dark', 'mobile', 'video', 'images', 'preview_url'];
+const DECK_PROVENANCE = /(?<![\p{L}\p{N}])(?:linen|juice|chatgpt)(?![\p{L}\p{N}])/iu;
+const DECK_RUNNER = /\b(?:exitCode|stderrOffset)\b|["']type["']\s*:\s*["']exit["']/i;
+
+function blindVisible(text, patterns) {
+  if (typeof text !== 'string') return false;
+  // Decode nested escapes without allowing unbounded work on URL input.
+  for (let i = 0; /%[\da-f]{2}/i.test(text); i += 1) {
+    if (i === 8) return false;
+    try {
+      text = decodeURIComponent(text);
+    } catch {
+      return false;
+    }
+  }
+  const normalized = text.normalize('NFKC').replace(/\p{Cf}/gu, '');
+  return !DECK_PROVENANCE.test(normalized) && redactTerms(normalized, patterns) === normalized;
+}
+
+export function deckSlug(id) {
+  if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/i.test(id)) {
+    throw new UsageError('--deck or --id must be a slug using letters, numbers, hyphens or underscores');
+  }
+  return id;
+}
+
+export function initiativeDeck({ id, title, question = 'Which is better?', description, kind = 'visual', blind = true }) {
+  title = title?.trim();
+  if (!title || (title.match(/[\p{L}\p{N}]/gu) ?? []).length < 4 || /^build\s+comparison$/i.test(title)) {
+    throw new UsageError('Deck title needs at least four alphanumeric characters and must name the initiative (avoid "Build comparison")');
+  }
+  if (!['visual', 'text'].includes(kind)) throw new UsageError('--kind must be visual or text');
+  return { ...(id !== undefined && { id: deckSlug(id) }), title, question, description, kind, blind };
+}
+
+function checkFields(value, fields) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some((key) => !fields.includes(key))) {
+    throw new UsageError('Candidate JSON contains invalid or unsupported fields');
+  }
+}
+
+function candidateVisibleFields(candidate) {
+  checkFields(candidate, CANDIDATE_FIELDS);
+  const { id, title, body = '', media = {}, provenance = {} } = candidate;
+  checkFields(media, DECK_MEDIA);
+  checkFields(provenance, PROVENANCE_FIELDS);
+  if ([id, title, body, ...PROVENANCE_FIELDS.filter((field) => field !== 'cost_usd').map((field) => provenance[field])]
+    .some((value) => value !== undefined && typeof value !== 'string')) {
+    throw new UsageError('Candidate text and provenance fields must be strings');
+  }
+  if (provenance.cost_usd !== undefined && (!Number.isFinite(provenance.cost_usd) || provenance.cost_usd < 0)) {
+    throw new UsageError('Candidate cost_usd must be a nonnegative number');
+  }
+  if (id !== undefined && !/^[\w-]{1,128}$/.test(id)) throw new UsageError('Candidate ID must be an opaque slug');
+
+  if (!title?.trim() || /^build\s+result$/i.test(title.trim()) || DECK_RUNNER.test(title) || DECK_RUNNER.test(body)) {
+    throw new UsageError('Candidate requires a meaningful title and human-readable content (avoid "Build result" and raw runner output)');
+  }
+  const urls = DECK_MEDIA.flatMap((slot) => {
+    const value = media[slot];
+    if (value === undefined) return [];
+    if (slot === 'images' ? !Array.isArray(value) : typeof value !== 'string') {
+      throw new UsageError('Invalid candidate media format');
+    }
+    return value;
+  });
+  if (urls.some((url) => !httpUrl(url))) throw new UsageError('Candidate media must use valid HTTP(S) URLs without credentials');
+  if (!urls.length && (body.trim().length < 12 || !prose(body))) {
+    throw new UsageError('Candidate needs visual media or at least 12 characters of human-readable prose');
+  }
+  return { text: [id, title, body].filter((value) => value !== undefined), urls };
+}
+
+async function initiativeRequest(cfg, method, path, json) {
+  try {
+    return await verdictRequest(cfg, method, path, json);
+  } catch (err) {
+    const message = !cfg.verdictUrl ? 'VERDICT_URL is unset'
+      : err.status ? `Verdict returned HTTP ${err.status}` : 'Verdict is unreachable';
+    throw new ApiError(message, { status: err.status, retryable: err.retryable });
+  }
+}
+
+export async function listVerdictDecks(cfg) {
+  const { data } = await initiativeRequest(cfg, 'GET', '/api/decks');
+  if (!Array.isArray(data?.decks)) throw new ApiError('Verdict returned an invalid deck list');
+  return data;
+}
+
+export async function createVerdictDeck(cfg, options) {
+  const { ack, data } = await initiativeRequest(cfg, 'POST', '/api/lists', initiativeDeck(options));
+  if (!ack || !data?.list || typeof data.href !== 'string') throw new ApiError('Verdict did not acknowledge the deck');
+  return data;
+}
+
+export async function addVerdictCandidates(cfg, deck, candidates, { blind = true, create } = {}) {
+  const path = `/api/lists/${deckSlug(deck)}/items`;
+  if (!Array.isArray(candidates) || !candidates.length) throw new UsageError('Provide at least one candidate');
+  const visible = candidates.map(candidateVisibleFields);
+  if (blind) {
+    const patterns = declaredPatterns(candidates.flatMap(({ provenance = {} }) =>
+      [provenance.engine, provenance.model, provenance.label]).filter(Boolean));
+    for (const { text, urls } of visible) {
+      if ([...text, ...urls].some((value) => !blindVisible(value, patterns)) || urls.some((url) => !safeUrl(url, patterns))) {
+        throw new UsageError('Blind candidate contains provenance or unsafe data in visible fields or media URLs');
+      }
+    }
+  }
+  const submission = candidates.map((candidate) => ({ ...candidate, id: candidate.id ?? randomUUID() }));
+  if (new Set(submission.map(({ id }) => id)).size !== submission.length) {
+    throw new UsageError('Candidate IDs must be unique within a batch');
+  }
+  if (create) await createVerdictDeck(cfg, { ...create, id: deck, blind });
+  const { ack, data } = await initiativeRequest(cfg, 'POST', path, { candidates: submission });
+  if (!ack || !Array.isArray(data?.items) || data.items.length !== candidates.length || data.count !== candidates.length) {
+    throw new ApiError('Verdict did not acknowledge all candidates');
+  }
+  return data;
+}
+
+export function twincastCandidates(summary, results) {
+  const declared = declaredFactors(summary.arms.map(({ factors }) => factors), summary.varied_factor);
+  const patterns = declaredPatterns(declared);
+  return summary.arms.map((arm, i) => {
+    if (results[i]?.exitCode !== 0) throw new UsageError('Both twincast arms must finish successfully for deck submission');
+    const record = results[i]?.record;
+    const { media } = visualEvidence(arm, results[i], declared, true);
+    if (!media) throw new UsageError('Each twincast arm needs blind-safe visual artifacts for deck submission');
+    const model = arm.factors.model;
+    const family = builderFamily(model ?? '');
+    const body = blindText(outputProse(record?.output_text ?? ''), declared).slice(-2000).trim();
+    return {
+      id: randomUUID(), title: 'Visual candidate',
+      ...(prose(body) && !DECK_RUNNER.test(body) && blindVisible(body, patterns) && { body }),
+      media,
+      provenance: {
+        ...(family !== 'unknown' && { engine: family }),
+        ...(model && { model, label: model }),
+        ...(arm.run_id && { run_id: arm.run_id }),
+        ...(typeof record?.cost_usd === 'number' && { cost_usd: record.cost_usd }),
+      },
+    };
+  });
+}
+
+export const VERDICT_HELP = `  evoke verdict decks [--json]
+  evoke verdict deck-create --title <title> [--id <slug>] [--question <q>] [--description <d>]
+                            [--kind visual|text] [--open] [--json]
+  evoke verdict add-candidate --deck <slug> [--id <cid>] [--title <t>] [--body <b>]
+                              [--desktop <url>] [--desktop-dark <url>] [--mobile <url>]
+                              [--video <url>] [--preview <url>] [--image <url>]...
+                              [--label <l>] [--engine <e>] [--model <m>] [--cost-usd <n>]
+                              [--run-id <r>] [--artifact-url <u>] [--open] [--json]
+  evoke verdict add-candidate --deck <slug> --file <candidates.json> [--open] [--json]`;
+
+export function parseVerdictArgs(argv) {
+  const [sub, ...args] = argv;
+  let fields;
+  switch (sub) {
+    case 'decks': fields = []; break;
+    case 'deck-create': fields = ['id', 'title', 'question', 'description', 'kind']; break;
+    case 'add-candidate':
+      fields = ['deck', 'file', 'id', 'title', 'body', 'desktop', 'desktop-dark', 'mobile', 'video', 'preview',
+        'label', 'engine', 'model', 'cost-usd', 'run-id', 'artifact-url'];
+      break;
+    default: throw new UsageError('usage: evoke verdict <decks|deck-create|add-candidate>');
+  }
+  const options = Object.fromEntries(fields.map((field) => [field, { type: 'string' }]));
+  options.json = { type: 'boolean' };
+  if (sub !== 'decks') options.open = { type: 'boolean' };
+  if (sub === 'add-candidate') options.image = { type: 'string', multiple: true };
+  try {
+    return { sub, ...parseArgs({ args, options }).values };
+  } catch (err) {
+    throw new UsageError(err.message);
+  }
+}
+
+export function candidatesFromFlags(flags) {
+  if (flags.file !== undefined) {
+    if (Object.keys(flags).some((key) => !['sub', 'file', 'deck', 'open', 'json'].includes(key))) {
+      throw new UsageError('--file cannot be combined with individual candidate flags');
+    }
+    let data;
+    try {
+      data = JSON.parse(readFileSync(flags.file, 'utf8'));
+    } catch {
+      throw new UsageError('--file must be a readable JSON file containing a candidates array');
+    }
+    return data?.candidates;
+  }
+
+  const media = {
+    desktop: flags.desktop, desktop_dark: flags['desktop-dark'], mobile: flags.mobile,
+    video: flags.video, images: flags.image, preview_url: flags.preview,
+  };
+  return [{
+    id: flags.id, title: flags.title ?? 'Visual candidate', body: flags.body,
+    media,
+    provenance: {
+      label: flags.label, engine: flags.engine, model: flags.model, run_id: flags['run-id'],
+      artifact_url: flags['artifact-url'],
+      cost_usd: flags['cost-usd'] === undefined ? undefined : parseRunCost('--cost-usd', flags['cost-usd']),
+    },
+  }];
 }

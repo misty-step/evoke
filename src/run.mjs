@@ -534,6 +534,7 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
   let sandbox = null;
   let raw = '';
   let exitCode = SETUP_FAILED_EXIT;
+  let media;
   let record = null;
   let ack = null;
   const abort = new AbortController();
@@ -565,7 +566,18 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
         for (const f of found) {
           if (statSync(f).size > MAX_ARTIFACT_BYTES) throw new Error(`artifact too large: ${relative(dest, f)}`);
           const filename = profile ? redact(relative(dest, f)).text : relative(dest, f);
-          const up = await uploadBlob(cfg, { bytes: readFileSync(f), filename, runId, redact });
+          const bytes = readFileSync(f);
+          if (opts.verdictMedia && relative(dest, f) === 'verdict-media.json') {
+            try {
+              if (bytes.length > 32_768) throw new Error('manifest too large');
+              const manifest = JSON.parse(bytes.toString('utf8'));
+              if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('invalid manifest');
+              media = scrubValue(manifest, redact).value;
+            } catch {
+              throw new Error('verdict-media.json must contain a JSON media object under 32 KiB');
+            }
+          }
+          const up = await uploadBlob(cfg, { bytes, filename, runId, redact });
           artifacts.push({ filename, ...up });
         }
       } catch (err) {
@@ -614,7 +626,7 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
   }
   // A green command with failed evidence must not look like proof.
   const finalExit = exitCode === 0 && record?.evidence_status === 'failed' ? 3 : exitCode;
-  return { exitCode: finalExit, record, ack };
+  return { exitCode: finalExit, record, ack, ...(media !== undefined && { media }) };
 }
 
 export function parsePutArgs(argv) {
