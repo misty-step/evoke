@@ -1,0 +1,14 @@
+{
+  "schema": "evoke.surfaces/v1",
+  "surfaces": [
+    {"id":"verdict-public","url":"https://verdict.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public"},
+    {"id":"verdict-app","url":"https://verdict.mistystep.io/app","health":"/healthz","readySelector":"main","auth":"cloudflare-access","accessScopedPaths":["/app","/app/","/api/"],"minLandmarkText":1,"minLandmarkChildren":1},
+    {"id":"overmind-app","url":"https://overmind.mistystep.io/","health":"/api/health","readySelector":"main","auth":"cloudflare-access","accessScopedPaths":["/","/api/"]},
+    {"id":"scry-public","url":"https://scry.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public"},
+    {"id":"evoke-public","url":"https://evoke.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public"},
+    {"id":"mirari-public","url":"https://mirari.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public"},
+    {"id":"spellbook-public","url":"https://spellbook.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public"},
+    {"id":"auth-public","url":"https://auth.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public","extraChecks":[{"path":"/.well-known/openid-configuration","json":true}]},
+    {"id":"mistystep-public","url":"https://mistystep.io/","readySelector":"main","auth":"public"}
+  ]
+}

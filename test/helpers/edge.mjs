@@ -63,7 +63,22 @@ export class D1Stub {
     return new D1Statement(this.db, sql);
   }
   async batch(stmts) {
-    return Promise.all(stmts.map((s) => s.run()));
+    this.db.exec('BEGIN');
+    try {
+      const results = stmts.map((statement) => {
+        const sql = statement.stmt();
+        if (sql.columns().length) {
+          return { success: true, results: sql.all(...statement.args).map((row) => ({ ...row })), meta: {} };
+        }
+        const { changes, lastInsertRowid } = sql.run(...statement.args);
+        return { success: true, meta: { changes: Number(changes), last_row_id: Number(lastInsertRowid) } };
+      });
+      this.db.exec('COMMIT');
+      return results;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
   query(sql, ...args) {
     return this.db.prepare(sql).all(...args).map((r) => ({ ...r }));

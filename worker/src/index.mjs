@@ -8,6 +8,7 @@
 import { scrub, scrubValue, isTextLike } from '../../src/scrub.mjs';
 import { checkReadOnlySql } from '../../src/sqlguard.mjs';
 import { reportError } from './sentry.mjs';
+import { parseWatchdogRun, saveWatchdogRun, watchdogStatus } from './watchdog.mjs';
 import { sha256Hex, timingSafeEqualStr, verifyHmacSha256 } from '../../src/hash.mjs';
 import {
   EVENT_SOURCE_RE, RESERVED_SOURCES, RULE_ID_RE, RULE_SOURCES, RulesError,
@@ -25,6 +26,7 @@ const MAX_SQL_ROWS = 1000;
 const CRONS = Object.freeze({
   '30 8 * * *': 'clock.daily_reflect',
   '0 */6 * * *': 'clock.agy_canary',
+  '*/15 * * * *': 'clock.live_watchdog',
 });
 
 const SITE_CSP = [
@@ -808,6 +810,19 @@ async function health(env) {
   return json({ status: d1 === 'ok' ? 'ok' : 'degraded', service: 'evoke', environment: env.ENVIRONMENT || 'unknown', release: env.RELEASE || 'dev', d1 }, d1 === 'ok' ? 200 : 503);
 }
 
+async function postWatchdogRun(request, env) {
+  const body = await readJson(request);
+  let run;
+  try {
+    run = parseWatchdogRun(body);
+  } catch (error) {
+    throw new HttpError(400, error.message);
+  }
+  const saved = await saveWatchdogRun(env.DB, run);
+  if (!saved) throw new HttpError(409, 'watchdog run ID already used for a different tick');
+  return json(saved.payload, saved.created ? 201 : 200);
+}
+
 async function route(request, env) {
   const url = new URL(request.url);
   const { pathname } = url;
@@ -827,6 +842,8 @@ async function route(request, env) {
     if (key === 'GET /v1/costs/summary') return costSummary(url, env);
     if (key === 'POST /v1/foundations/audits') return postFoundationsAudit(request, env);
     if (key === 'GET /v1/foundations/latest') return latestFoundationsAudit(env);
+    if (key === 'POST /v1/watchdog/runs') return postWatchdogRun(request, env);
+    if (key === 'GET /v1/watchdog/status') return json(await watchdogStatus(env.DB));
     if (key === 'POST /v1/runs') return postRun(request, env);
     if (key === 'GET /v1/runs') return listRuns(url, env);
     if (key === 'POST /v1/blobs') return postBlob(request, env);

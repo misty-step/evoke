@@ -22,7 +22,7 @@ test('worker imports the one canonical scrubber, SQL guard, and crypto helpers',
     'name = "evoke"', 'main = "src/index.mjs"', 'compatibility_date = "2026-11-01"', 'enabled = true',
     'binding = "DB"', 'database_name = "evoke-record"', 'database_id = "00000000-0000-0000-0000-000000000000"',
     'binding = "BLOBS"', 'bucket_name = "evoke-blobs"', 'directory = "../site"', 'binding = "ASSETS"',
-    'run_worker_first = true', 'crons = ["30 8 * * *", "0 */6 * * *"]',
+    'run_worker_first = true', 'crons = ["30 8 * * *", "0 */6 * * *", "*/15 * * * *"]',
     'routes = [{ pattern = "evoke.mistystep.io", custom_domain = true }]',
     'ENVIRONMENT = "production"', 'SERVICE = "evoke"', 'RELEASE = "dev"',
   ]) assert.ok(toml.includes(line), line);
@@ -286,19 +286,22 @@ test('/v1/events paginates by cursor and acks by event_id or seq', async () => {
   assert.deepEqual([mirari.event_id, mirari.source], ['mirari:p1', 'mirari']);
 });
 
-test('scheduled() appends clock events (daily reflect, agy canary) idempotently', async () => {
+test('scheduled() appends daily reflect, agy canary, and live watchdog clock events idempotently', async () => {
   const env = makeEnv();
   const waits = [];
   const ctx = { waitUntil: (p) => waits.push(p) };
   const t = Date.UTC(2026, 11, 4, 8, 30);
   await worker.scheduled({ cron: '30 8 * * *', scheduledTime: t }, env, ctx);
   await worker.scheduled({ cron: '0 */6 * * *', scheduledTime: t + 3600e3 }, env, ctx);
+  await worker.scheduled({ cron: '*/15 * * * *', scheduledTime: t }, env, ctx);
+  await worker.scheduled({ cron: '*/15 * * * *', scheduledTime: t }, env, ctx);
   await worker.scheduled({ cron: '30 8 * * *', scheduledTime: t }, env, ctx);
   await worker.scheduled({ cron: '* * * * *', scheduledTime: t }, env, ctx);
   await Promise.all(waits);
   const rows = env.DB.query('SELECT source, event_type, event_id FROM events ORDER BY seq');
-  assert.deepEqual(rows.map((r) => r.event_type), ['clock.daily_reflect', 'clock.agy_canary']);
+  assert.deepEqual(rows.map((r) => r.event_type), ['clock.daily_reflect', 'clock.agy_canary', 'clock.live_watchdog']);
   assert.equal(rows[0].event_id, 'clock.daily_reflect:2026-12-04T08:30:00.000Z');
+  assert.equal(rows[2].event_id, 'clock.live_watchdog:2026-12-04T08:30:00.000Z');
   assert.ok(rows.every((r) => r.source === 'clock'));
   assert.equal(env.DB.query("SELECT count(*) AS n FROM record_fts WHERE record_fts MATCH 'canary'")[0].n, 1);
 });

@@ -52,6 +52,8 @@ test('run argument parsing is strict', () => {
   const o = parseRunArgs(['acme/example@v1', '--record', '--skills', 'a, b', '--', 'npm', 'test']);
   assert.deepEqual([o.spec, o.record, o.skills, o.cmd], ['acme/example@v1', true, ['a', 'b'], ['npm', 'test']]);
   assert.equal(commandString(['echo', "it's", 'a b']), `echo 'it'\\''s' 'a b'`);
+  assert.equal(o.depth, 1);
+  assert.throws(() => parseRunArgs(['acme/example', '--depth', '1.5', '--', 'x']), /--depth/);
 });
 
 test('live output is scrubbed line by line, including multi-line PEM blocks', () => {
@@ -387,4 +389,10 @@ test('evoke run with a missing --prompt or --stage exits 2 and never boots a VM'
   assert.equal(missingStage.code, 2);
   assert.match(missingStage.json.error, /--stage directory not found/);
   assert.equal(existsSync(join(env.FAKE_BOAT_ROOT, 'events.log')), false, 'no boat call at all');
+});
+
+test('evoke run --depth 0 exposes full history to the job', async () => {
+  const result = await runCli(['run', 'acme/example@main', '--depth', '0', '--json', '--',
+    'test "$(git rev-parse --is-shallow-repository)" = false && git rev-parse HEAD^'], envFor());
+  assert.equal(result.code, 0, result.stderr);
 });
