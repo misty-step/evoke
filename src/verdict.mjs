@@ -217,7 +217,7 @@ export async function postVerdictDuel(cfg, payload) {
       for (const key of keys) {
         const manifest = payload[key];
         const { media, links, ...copy } = manifest.payload;
-        if (media) legacy[key] = { ...manifest, payload: { ...copy, links: links.map(({ href }) => href) } };
+        if (media) legacy[key] = { ...manifest, payload: { ...copy, links: links?.map(({ href }) => href) ?? [] } };
       }
       res = await send(legacy);
     }

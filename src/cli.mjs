@@ -48,7 +48,7 @@ Usage:
                  [--cost-usd <n>] [--credits-used <n>] [--cost-source <s>] [--cost-detail <json>]
                  [--profile <name>] [--ttl <sec>] [--record] [--dry-run] [--json] -- <cmd...>
       --a / --b        aliases for --control / --treatment
-  evoke cost log --provider <p> --model <m> --cost-usd <n> [--credits-used <n>] [--generation-id <id>]
+  evoke cost log --provider <p> --model <m> (--cost-usd <n> | --designs <n> for linen) [--credits-used <n>] [--generation-id <id>]
                  [--repo <r>] [--run-id <id>] [--prompt-tokens <n>] [--completion-tokens <n>] [--images <n>] [--estimated] [--json]
   evoke cost summary [--days <30>] [--daily-cap <10>] [--json]
   evoke cost sync-juice [--daily-cap <10>] [--json]

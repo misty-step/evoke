@@ -83,6 +83,7 @@ test('watchdog re-probes once at five seconds, records confirmed reds and alerts
   let outcomes = ['OPEN_RED', 'PASS'];
   const deps = {
     verify: async (_cfg, verifyOpts) => {
+      assert.equal(verifyOpts.surfaces[0].journey, 'verdict-open-queue');
       checked.push(verifyOpts.surfaces.map(({ id }) => id));
       const status = outcomes.shift();
       return { path: '/test/verify-live-report.json', report: { results: [{

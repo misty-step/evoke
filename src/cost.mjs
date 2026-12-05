@@ -30,6 +30,7 @@ export function parseRunCost(flag, value) {
 
 const DEFAULT_DAYS = 30;
 const DEFAULT_CAP = 10;
+const LINEN_CENTS_PER_DESIGN = 19;
 const JUICE_URL = 'https://api.tryjuice.ai/v1/generations?limit=50';
 // Planning estimates in USD. Juice lists usage counts without billed USD.
 // Defaults budget $10/M prompt tokens, $50/M completion tokens and $0.20/image.
@@ -52,6 +53,7 @@ function optionsFor(action) {
   if (action === 'log') {
     for (const key of Object.keys(LOG_FIELDS)) options[key] = { type: 'string' };
     options.estimated = { type: 'boolean' };
+    options.designs = { type: 'string' };
   } else {
     options['daily-cap'] = { type: 'string' };
     if (action === 'summary') options.days = { type: 'string' };
@@ -66,7 +68,7 @@ export function parseCostArgs([action, ...args]) {
   catch (err) { throw new UsageError(err.message); }
   const opts = { action, json: values.json };
   if (action === 'log') {
-    for (const key of ['provider', 'model', 'cost-usd']) {
+    for (const key of ['provider', 'model']) {
       if (!values[key]?.trim()) throw new UsageError(`evoke cost log needs --${key}`);
     }
     opts.event = { estimated: values.estimated ?? false };
@@ -76,6 +78,18 @@ export function parseCostArgs([action, ...args]) {
       opts.event[field] = integer || field === 'cost_usd' || field === 'credits_used'
         ? nonnegative(values[flag], `--${flag}`, integer) : values[flag].trim();
     }
+    if (values.designs !== undefined) {
+      if (opts.event.provider !== 'linen') throw new UsageError('--designs requires --provider linen');
+      const designs = nonnegative(values.designs, '--designs', true);
+      opts.event.meta = { designs };
+      if (opts.event.cost_usd === undefined) {
+        // Multiply exact cents before converting to the Record's USD number.
+        opts.event.cost_usd = Number(`${BigInt(designs) * BigInt(LINEN_CENTS_PER_DESIGN)}e-2`);
+        opts.event.estimated = true;
+        opts.event.meta.usd_per_design = LINEN_CENTS_PER_DESIGN / 100;
+      }
+    }
+    if (opts.event.cost_usd === undefined) throw new UsageError('evoke cost log needs --cost-usd or Linen --designs');
   } else {
     opts.dailyCap = nonnegative(values['daily-cap'] ?? DEFAULT_CAP, '--daily-cap');
     opts.days = nonnegative(values.days ?? DEFAULT_DAYS, '--days', true);
@@ -160,6 +174,9 @@ export async function runCost(cfg, opts, env, io) {
       io.out(`TryJuice: ${result.synced} synced · latest page estimate ${usd(result.total_estimated_usd)} · today ${usd(result.today_estimated_usd)}${result.page_has_more ? ' · older pages available' : ''}\n`);
     }
     io.out(`Record: today ${usd(result.today_usd)} (${result.today_count}) · ${result.window_days} days ${usd(result.window_usd)} (${result.window_count}) · all time ${usd(result.all_time_usd)}\n`);
+    for (const { provider, cost_usd, count } of result.by_provider) {
+      io.out(`  ${provider}  ${usd(cost_usd)} (${count})\n`);
+    }
     io.out(`Daily cap ${usd(result.daily_cap_usd)} UTC · ${result.cap_exceeded ? 'exceeded' : 'within cap'}\n`);
   }
   return result.cap_exceeded ? 1 : 0;

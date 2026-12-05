@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { UsageError } from './errors.mjs';
 import { scrub } from './scrub.mjs';
 import { postRunRecord, uploadBlob } from './run.mjs';
+import { VERDICT_STAGE, verifyVerdictJourney } from './verdict-journey.mjs';
 import { EXIT, SURFACES, overallStatus } from './surfaces.mjs';
 
 const TIMEOUT = 15_000;
@@ -12,6 +13,7 @@ const VIEWPORTS = [{ name: 'desktop', width: 1440, height: 900 }, { name: 'mobil
 const ACCESS_KEYS = ['CF_ACCESS_CLIENT_ID', 'CF_ACCESS_CLIENT_SECRET', 'ARTIFACTS_ACCESS_CLIENT_ID', 'ARTIFACTS_ACCESS_CLIENT_SECRET'];
 const ASSET_PATH = /\.(?:[cm]?js|css|map|woff2?|ttf|otf|eot|avif|gif|ico|jpe?g|png|svg|webp|webm|mp4)(?:\/|$)/i;
 const API_PATH = /^\/api\//;
+const MEDIA_API_PATH = /^\/api\/media(?:\/|$)/;
 
 export function readFlagValue(args, i) {
   const value = args[i + 1];
@@ -191,6 +193,12 @@ export function inspectLandmark({ selector, minText, minChildren, viewportWidth 
 function watchNetwork(page, surface, headers, add, clean) {
   const origin = new URL(surface.url).origin;
   const pending = new Set();
+  const isMediaApi = (request) => {
+    for (let hop = request; hop; hop = hop.redirectedFrom()) {
+      if (MEDIA_API_PATH.test(new URL(hop.url()).pathname)) return true;
+    }
+    return false;
+  };
   const sameOrigin = (request) => new URL(request.url()).origin === origin;
   const diagnosticPath = (request) => displayUrl(request.url(), clean);
   page.on('request', (request) => { if (sameOrigin(request)) pending.add(request); });
@@ -204,14 +212,17 @@ function watchNetwork(page, surface, headers, add, clean) {
   });
   page.on('response', (response) => {
     const request = response.request();
-    if (!sameOrigin(request)) return;
+    const journeyMedia = surface.journey === 'verdict-open-queue' && isMediaApi(request);
+    if (!sameOrigin(request) && !journeyMedia) return;
     if (response.headers()['content-type']?.startsWith('text/event-stream')) pending.delete(request);
     const { pathname } = new URL(request.url());
     const api = API_PATH.test(pathname);
     const target = response.headers().location;
     const redirect = response.status() >= 300 && response.status() < 400 && target;
     const denied = authDenied(response.status(), scopedHeaders(surface, headers, request.url(), request.resourceType()));
-    if ((request.resourceType() === 'document' || api) && ((redirect && accessLogin(target, request.url())) || denied)) {
+    if (journeyMedia && response.status() >= 400) {
+      add('journey-media', `HTTP ${response.status()} ${diagnosticPath(request)} (${request.resourceType()})`);
+    } else if ((request.resourceType() === 'document' || api) && ((redirect && accessLogin(target, request.url())) || denied)) {
       add('access', `Access rejected ${diagnosticPath(request)} (HTTP ${response.status()})`, 'BLIND_CREDENTIAL');
     } else if (response.status() >= 400) {
       add('http', `HTTP ${response.status()} ${diagnosticPath(request)} (${request.resourceType()})`);
@@ -283,7 +294,24 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
   try {
     const page = await context.newPage();
     page.setDefaultTimeout(TIMEOUT);
-    const fail = (kind, message, status) => add(kind, message, status, viewport.name);
+    let mediaFailed = false;
+    const fail = (kind, message, status) => {
+      if (kind === 'journey-media') mediaFailed = true;
+      add(kind, message, status, viewport.name);
+    };
+    if (surface.journey === 'verdict-open-queue') {
+      await page.exposeBinding('__evokeReportStageMediaError', () => {
+        fail('journey-media', 'Verdict Judge stage contains broken media');
+      });
+      await page.addInitScript((stageSelector) => {
+        document.addEventListener('error', (event) => {
+          if (event.target instanceof Element && event.target.matches('img, video')
+              && event.target.closest(stageSelector)) {
+            globalThis.__evokeReportStageMediaError().catch(() => {});
+          }
+        }, true);
+      }, VERDICT_STAGE);
+    }
     await page.exposeBinding('__evokeReportCsp', (_source, directive) => {
       if (typeof directive === 'string') fail('csp', `CSP violation (${directive})`);
     });
@@ -296,7 +324,9 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
     await installRouting(page, surface, headers, fail);
     let response;
     try {
-      response = await page.goto(surface.url, { waitUntil: 'load', timeout: TIMEOUT });
+      response = await page.goto(surface.url, {
+        waitUntil: surface.journey === 'verdict-open-queue' ? 'domcontentloaded' : 'load', timeout: TIMEOUT,
+      });
     } catch (error) {
       const netError = /net::[A-Z_]+/.exec(error.message)?.[0];
       const network = !netError || !/ERR_(ABORTED|TOO_MANY_REDIRECTS|INVALID_RESPONSE)$/.test(netError);
@@ -312,8 +342,12 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
       minChildren: surface.minLandmarkChildren ?? 1,
       viewportWidth: viewport.width,
     });
-    if (response?.status() === 200 && finalUrl !== 'about:blank' && !accessLogin(finalUrl)) {
-      const { found, height, hydrated, badImages, overflow } = await settle(pending, takeReading);
+    const reached = response?.status() === 200 && finalUrl !== 'about:blank' && !accessLogin(finalUrl);
+    const journeyPassed = reached && (surface.journey !== 'verdict-open-queue'
+      || await verifyVerdictJourney(page, surface.readySelector, pending, fail, () => mediaFailed));
+    if (journeyPassed) {
+      const { found, height, hydrated, badImages, overflow } = surface.journey === 'verdict-open-queue'
+        ? await takeReading() : await settle(pending, takeReading);
       const landmark = `<${surface.readySelector}>`;
       if (!found) fail('landmark', `Missing ${landmark} landmark`);
       else {

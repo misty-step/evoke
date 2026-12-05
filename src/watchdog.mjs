@@ -106,13 +106,14 @@ export async function runWatchdog(cfg, opts, env = process.env, {
   verify = verifyLive, wait = sleep, record = postTick, wake = triage,
 } = {}) {
   const started = Date.now();
-  const mobile = opts.selection === 'all';
-  const first = await verify(cfg, { surfaces: opts.surfaces, mobile }, env);
+  // Pass the full registry entries on both attempts so verifyLive runs their journeys.
+  const probe = (surfaces) => verify(cfg, { surfaces, mobile: opts.selection === 'all' }, env);
+  const first = await probe(opts.surfaces);
   const retryIds = new Set(first.report.results.filter(({ status }) => status !== 'PASS').map(({ surface_id }) => surface_id));
   let second;
   if (retryIds.size) {
     await wait(5_000);
-    second = await verify(cfg, { surfaces: opts.surfaces.filter(({ id }) => retryIds.has(id)), mobile }, env);
+    second = await probe(opts.surfaces.filter(({ id }) => retryIds.has(id)));
   }
   const confirmed = new Map(second?.report.results.map((result) => [result.surface_id, result]));
   const results = first.report.results.map((result) => tickResult(result, confirmed.get(result.surface_id)));
