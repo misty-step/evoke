@@ -208,6 +208,46 @@ evoke sql "SELECT d.rule_id, d.rule_version, e.source, e.event_type, d.status
 
 To send both arms to one Initiative Elo Deck, add `--deck <slug>` to the twincast command. Use `--deck-title <title>` to create or upsert a blind visual deck. Deck submission implies `--record`, so write screenshots and walkthroughs to `$EVOKE_OUT` using names such as `desktop-light.png`, `desktop-dark.png`, `mobile.png`, and `walkthrough.mp4`. For already hosted assets, write a `verdict-media.json` media object to `$EVOKE_OUT` with fields such as `desktop` and `preview_url`. Evoke batches both arms after they produce blind-safe media and reports the deck and count in `verdict_registration`. A failed deck submission returns a nonzero exit code.
 
+### Intent proofs and promotion
+
+Signed GitHub pushes continue to emit `git/push`. If a push lists added, modified, or removed paths under `intent/` or at `DESIGN.md`, it also emits `mirari.intent.changed` from source `mirari` with the ref, before and after commits, and sorted paths. Each delivery gets one intent event and one dispatch per matching rule version. To activate the Evoke proof dispatch, run `evoke rules apply -f fleet/intent-proof.yaml`.
+
+The dispatch runner checks out `payload.after` and supplies it as `EVOKE_EVENT_COMMIT` and the queue row's ID as `EVOKE_DISPATCH_ID`. Run on a trusted host with the repo's dev dependencies installed. Set `EVOKE_BUILDER_FAMILY`, `EVOKE_COLD_VERIFIER_FAMILY`, and `EVOKE_COLD_VERIFIER` in the runner configuration. The verifier executable receives `--repo OWNER/REPO --commit SHA --video PATH`, runs the end-user journey in its own verifier environment, writes a WebM to PATH, and prints one JSON attestation containing `commit`, `verifier_family`, and `passed`. The trusted runner configuration assigns actual independent families to the build and verification tasks.
+
+```sh
+evoke prove --repo misty-step/evoke --builder-family builder --verifier-family cold > proof.json
+evoke mirari-check --repo misty-step/evoke --stage merge --commit "$PR_HEAD_SHA"
+npm run deploy
+npm run deploy -- --break-glass "Restore service after the edge incident"
+```
+
+`prove` requires a clean checkout and runs `npm run verify:formal` and the lifecycle replay tests before starting the cold walkthrough. It emits one `mirari.proof/v2` JSON document to stdout after the Record acknowledges the video and the run settles. The walkthrough URL reads the content-addressed R2 object through the Record using its bearer token. Set `EVOKE_VERIFIER_SK` to an Ed25519 PKCS#8 PEM for a base64 signature over the UTF-8 bytes of the key-sorted JSON document with the `signature` field omitted. The bundle is intended for `mirari prove --bundle -`. Consumer compatibility requires a Mirari release with that command.
+
+Run `mirari-check` as a required check for the exact merge commit being considered. Deploy calls the same helper before applying remote migrations or publishing. The helper invokes `mirari check` by default. For Mirari builds that expose the gate as `mirari gate`, set `EVOKE_MIRARI_GATE_VERB=gate`. An explicit break-glass action requires a durable `debt.opened` acknowledgement, names the repo, commit, stage and reason, and expires after 24 hours. A retry preserves the deadline. After the gate passes, close the debt with `evoke mirari-check --repo OWNER/REPO --stage deploy --resolve-debt ID`.
+
+The Worker exposes `POST /v1/run-lifecycle` for lifecycle actions and `GET /v1/run-lifecycle/:id/debits` for committed operation debits and their exact total in microdollars. Use the dispatch ID as the run ID to link the queue and lifecycle. Expired running leases receive terminal receipts at a scheduled tick or on the next action against the run. `npm run verify:formal` runs scripted Quint tests and seeded bounded simulations over two runs. The Node replay suite checks the same properties against the Worker and its D1 tables.
+
+### Weekly fleet sunset review
+
+```sh
+evoke rules validate -f fleet/repos.yaml
+evoke rules apply -f fleet/repos.yaml --dry-run
+evoke rules apply -f fleet/repos.yaml
+```
+
+The versioned templates in `fleet/loops/` expand to ordinary Evoke rules. Each core repo gets its own reaper dispatch on Mondays at 09:15 UTC. The dispatch runner needs a checkout, Evoke, GitHub push and PR credentials, and Record access. Each reaper reads the target repository's `fleet/sunset.yaml` on its default branch. For example, an entry adopted on January 1 has a February 15 deadline.
+
+```yaml
+schema: evoke.sunset/v1
+entries:
+  - id: retired-release-rule
+    kind: rule
+    path: rules/retired-release.yaml
+    expires: 2027-02-15
+```
+
+Register a tracked file per rule, skill or decision. Record linked runs with `evoke run --governance retired-release-rule ...` so their failures count toward the trailing 45-day review. Silence defaults to Dissolve. A linked failure defaults to Rewrite. An explicit `disposition` can choose Dissolve, Consolidate, Rewrite, or Renew. The grouped PR removes files marked Dissolve and moves renewed deadlines forward 45 days. It stays in draft when a reviewer needs to provide a consolidation or rewrite. Run `evoke reaper --repo OWNER/REPO --base BRANCH` to preview a proposal.
+
 ### `evoke verdict`
 
 ```bash

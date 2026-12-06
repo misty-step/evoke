@@ -1,3 +1,4 @@
+import { debitLedger, reapLeases, transitionRun } from './lifecycle.mjs';
 // evoke edge Worker: the cloud Record (D1 + FTS5 + R2), the edge event bus,
 // HMAC-verified webhook ingress, cron schedules, the Event -> Rule -> Run
 // engine, and the public site.
@@ -27,6 +28,7 @@ const CRONS = Object.freeze({
   '30 8 * * *': 'clock.daily_reflect',
   '0 */6 * * *': 'clock.agy_canary',
   '*/15 * * * *': 'clock.live_watchdog',
+  '15 9 * * MON': 'clock.weekly_sunset',
 });
 
 const SITE_CSP = [
@@ -467,16 +469,21 @@ async function postSql(request, env) {
 async function insertEvent(env, { event_id, source, event_type, repo = null, payload = {} }) {
   const { value } = scrubValue(payload);
   const storedRepo = optStr(repo, 200);
-  const res = await env.DB.prepare(
-    'INSERT OR IGNORE INTO events (event_id, source, event_type, repo, payload_json) VALUES (?, ?, ?, ?, ?)',
-  ).bind(event_id, source, event_type, storedRepo, JSON.stringify(value).slice(0, 256 * 1024)).run();
-  const row = await env.DB.prepare('SELECT seq FROM events WHERE event_id = ?').bind(event_id).first();
-  const duplicate = (res.meta?.changes ?? 0) === 0;
-  const seq = row?.seq ?? null;
-  const dispatches = !duplicate && seq != null
-    ? await dispatchRules(env, { seq, source, event_type, repo: storedRepo, payload: value })
-    : [];
-  return { seq, duplicate, dispatches };
+  const existing = await env.DB.prepare('SELECT seq FROM events WHERE event_id = ?').bind(event_id).first();
+  if (existing) return { seq: existing.seq, duplicate: true, dispatches: [] };
+  const token = crypto.randomUUID();
+  const { dispatches, statements } = await prepareDispatches(env, {
+    event_id, source, event_type, repo: storedRepo, payload: value,
+  }, token);
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      'INSERT OR IGNORE INTO events (event_id, source, event_type, repo, payload_json, route_token) VALUES (?, ?, ?, ?, ?, ?)',
+    ).bind(event_id, source, event_type, storedRepo, JSON.stringify(value).slice(0, 256 * 1024), token),
+    ...statements,
+    env.DB.prepare('SELECT seq FROM events WHERE event_id = ?').bind(event_id),
+  ]);
+  const duplicate = (results[0].meta?.changes ?? 0) === 0;
+  return { seq: results.at(-1).results[0]?.seq ?? null, duplicate, dispatches: duplicate ? [] : dispatches };
 }
 
 async function listEvents(url, env) {
@@ -498,7 +505,7 @@ async function listEvents(url, env) {
     }
   }
   if (pending) where.push('acked_at IS NULL');
-  const { results } = await env.DB.prepare(`SELECT * FROM events WHERE ${where.join(' AND ')} ORDER BY seq ASC LIMIT ?`).bind(...args, limit).all();
+  const { results } = await env.DB.prepare(`SELECT seq, event_id, source, event_type, repo, payload_json, created_at, acked_at FROM events WHERE ${where.join(' AND ')} ORDER BY seq ASC LIMIT ?`).bind(...args, limit).all();
   const events = results.map(parseRow);
   return json({ events, next_cursor: events.length ? events[events.length - 1].seq : since, has_more: events.length === limit });
 }
@@ -534,6 +541,41 @@ async function ackEvent(id, env) {
   const row = await env.DB.prepare(`SELECT seq, event_id, acked_at FROM events WHERE ${col} = ?`).bind(key).first();
   if (!row) return json({ error: 'not found' }, 404);
   return json({ ok: true, ack: true, ...row });
+}
+
+async function promotionDebt(request, env) {
+  const { value: body } = scrubValue(await readJson(request));
+  const { repo, commit, stage, reason, resolve } = body ?? {};
+  if (typeof repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repo) || repo.length > 200
+      || typeof commit !== 'string' || !SHA_RE.test(commit) || !['merge', 'deploy'].includes(stage)) {
+    throw new HttpError(400, 'promotion debt requires repo, commit, and merge or deploy stage');
+  }
+  if (resolve != null) {
+    if (typeof resolve !== 'string' || !/^debt:[0-9a-f]{64}$/.test(resolve) || reason != null) {
+      throw new HttpError(400, 'invalid promotion debt resolution');
+    }
+    const debt = await env.DB.prepare("SELECT repo, payload_json FROM events WHERE event_id = ? AND event_type = 'debt.opened'")
+      .bind(resolve).first();
+    if (!debt || debt.repo !== repo || JSON.parse(debt.payload_json).stage !== stage) {
+      throw new HttpError(404, 'promotion debt not found for repo and stage');
+    }
+    await insertEvent(env, { event_id: `${resolve}:resolved`, source: 'mirari', event_type: 'debt.resolved',
+      repo, payload: { debt_id: resolve, commit, stage } });
+    return json({ debt_id: resolve });
+  }
+
+  if (typeof reason !== 'string' || !reason.trim() || reason.length > 1024) {
+    throw new HttpError(400, 'break-glass reason must have 1–1024 characters');
+  }
+  const event_id = `debt:${await sha256Hex(JSON.stringify([repo, commit, stage, reason]))}`;
+  const expires_at = new Date(Date.now() + 86_400_000).toISOString();
+  await insertEvent(env, { event_id, source: 'mirari', event_type: 'debt.opened', repo,
+    payload: { debt_id: event_id, reason, commit, stage, expires_at } });
+  const stored = await env.DB.prepare('SELECT payload_json FROM events WHERE event_id = ?').bind(event_id).first();
+  const expires = JSON.parse(stored.payload_json).expires_at;
+  const resolved = await env.DB.prepare('SELECT seq FROM events WHERE event_id = ?').bind(`${event_id}:resolved`).first();
+  if (resolved || Date.parse(expires) <= Date.now()) throw new HttpError(409, 'promotion debt is resolved or expired');
+  return json({ debt_id: event_id, expires_at: expires }, 201);
 }
 
 // -------------------------------------------------------------- webhooks
@@ -576,6 +618,20 @@ const WEBHOOKS = {
   },
 };
 
+function intentPaths(payload) {
+  const commits = Array.isArray(payload.commits) ? payload.commits : [];
+  const paths = new Set();
+  for (const commit of [...commits, payload.head_commit]) {
+    for (const kind of ['added', 'modified', 'removed']) {
+      if (!Array.isArray(commit?.[kind])) continue;
+      for (const path of commit[kind]) {
+        if (typeof path === 'string' && (path === 'DESIGN.md' || path.startsWith('intent/'))) paths.add(path);
+      }
+    }
+  }
+  return [...paths].sort();
+}
+
 async function webhook(name, request, env) {
   const hook = WEBHOOKS[name];
   const secret = env[hook.secret];
@@ -597,7 +653,19 @@ async function webhook(name, request, env) {
   const rawId = d.id != null && /^[A-Za-z0-9_.:-]{1,160}$/.test(String(d.id)) ? String(d.id) : (await sha256Hex(body)).slice(0, 40);
   const eventId = `${name}:${rawId}`;
   const r = await insertEvent(env, { event_id: eventId, source: hook.source, event_type: type, repo: typeof d.repo === 'string' ? d.repo : null, payload });
-  return json({ ok: true, ack: true, event_id: eventId, source: hook.source, event_type: type, ...r }, 200);
+  let intent;
+  if (name === 'github' && type === 'push') {
+    const paths = intentPaths(payload);
+    if (paths.length) {
+      intent = await insertEvent(env, {
+        event_id: `mirari:intent:${rawId}`, source: 'mirari', event_type: 'mirari.intent.changed',
+        repo: typeof d.repo === 'string' ? d.repo : null,
+        payload: { ref: payload.ref, before: payload.before, after: payload.after, deleted: payload.deleted === true, paths },
+      });
+    }
+  }
+  return json({ ok: true, ack: true, event_id: eventId, source: hook.source, event_type: type, ...r,
+    ...(intent ? { intent } : {}) }, 200);
 }
 
 // -------------------------------------------------------------- schedule
@@ -606,6 +674,7 @@ async function recordSchedule(event, env) {
   const type = CRONS[event.cron];
   if (!type) return null;
   const at = new Date(event.scheduledTime || Date.now()).toISOString();
+  await reapLeases(env.DB, Date.now());
   return insertEvent(env, { event_id: `${type}:${at}`, source: 'clock', event_type: type, payload: { cron: event.cron, scheduled_time: at } });
 }
 
@@ -748,24 +817,22 @@ async function disableRule(id, env) {
 }
 
 /** Event -> Rule: queue one dispatch per matching active rule (idempotent per event and rule version). */
-async function dispatchRules(env, event) {
+async function prepareDispatches(env, event, token) {
   const { results } = await env.DB.prepare(`${LATEST_SQL} WHERE rv.status = 'active' AND rv.source IN (?, '*') ORDER BY rv.rule_id`)
     .bind(event.source).all();
   const matched = results.map(rowToRule).filter((rule) => matchRule(rule, event));
-  if (!matched.length) return [];
   const at = now();
-  const out = [];
-  const stmts = [];
+  const dispatches = [];
+  const statements = [];
   for (const rule of matched) {
-    const dispatchId = `dsp_${(await sha256Hex(`${event.seq}:${rule.id}:${rule.version}`)).slice(0, 32)}`;
-    out.push({ dispatch_id: dispatchId, rule_id: rule.id, rule_version: rule.version, action: rule.action.kind });
-    stmts.push(env.DB.prepare(
+    const dispatchId = `dsp_${(await sha256Hex(JSON.stringify([event.event_id, rule.id, rule.version]))).slice(0, 32)}`;
+    dispatches.push({ dispatch_id: dispatchId, rule_id: rule.id, rule_version: rule.version, action: rule.action.kind });
+    statements.push(env.DB.prepare(
       `INSERT OR IGNORE INTO rule_dispatches (dispatch_id, event_seq, rule_id, rule_version, run_id, status, created_at)
-       VALUES (?, ?, ?, ?, NULL, 'queued', ?)`,
-    ).bind(dispatchId, event.seq, rule.id, rule.version, at));
+       SELECT ?, seq, ?, ?, NULL, 'queued', ? FROM events WHERE event_id = ? AND route_token = ?`,
+    ).bind(dispatchId, rule.id, rule.version, at, event.event_id, token));
   }
-  await env.DB.batch(stmts);
-  return out;
+  return { dispatches, statements };
 }
 
 async function listDispatches(url, env) {
@@ -787,7 +854,7 @@ async function listDispatches(url, env) {
   }
   const { results } = await env.DB.prepare(
     `SELECT d.dispatch_id, d.event_seq, e.event_id, e.source, e.event_type, e.repo, d.rule_id, d.rule_version,
-            rv.action_json, d.run_id, d.status, d.created_at
+            rv.action_json, e.payload_json, d.run_id, d.status, d.created_at
        FROM rule_dispatches d
        LEFT JOIN events e ON e.seq = d.event_seq
        LEFT JOIN rule_versions rv ON rv.rule_id = d.rule_id AND rv.version = d.rule_version
@@ -844,6 +911,13 @@ async function route(request, env) {
     if (key === 'GET /v1/foundations/latest') return latestFoundationsAudit(env);
     if (key === 'POST /v1/watchdog/runs') return postWatchdogRun(request, env);
     if (key === 'GET /v1/watchdog/status') return json(await watchdogStatus(env.DB));
+    if (key === 'POST /v1/promotion-debts') return promotionDebt(request, env);
+    if (key === 'POST /v1/run-lifecycle') {
+      const result = await transitionRun(env.DB, await readJson(request) ?? {});
+      return result ? json(result) : json({ error: 'invalid lifecycle action' }, 400);
+    }
+    const ledger = /^\/v1\/run-lifecycle\/([A-Za-z0-9_.:-]{1,128})\/debits$/.exec(pathname);
+    if (method === 'GET' && ledger) return json(await debitLedger(env.DB, ledger[1]));
     if (key === 'POST /v1/runs') return postRun(request, env);
     if (key === 'GET /v1/runs') return listRuns(url, env);
     if (key === 'POST /v1/blobs') return postBlob(request, env);

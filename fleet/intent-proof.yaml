@@ -1,0 +1,13 @@
+schema: evoke.rules/v1
+rules:
+  - id: evoke-mirari-intent-proof
+    source: mirari
+    event: mirari.intent.changed
+    repo: misty-step/evoke
+    filter:
+      ref: refs/heads/master
+      deleted: false
+    action:
+      kind: run
+      target: misty-step/evoke@master
+      cmd: evoke prove --repo misty-step/evoke --builder-family "$EVOKE_BUILDER_FAMILY" --verifier-family "$EVOKE_COLD_VERIFIER_FAMILY" --commit "$EVOKE_EVENT_COMMIT" --dispatch-id "$EVOKE_DISPATCH_ID"

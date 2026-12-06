@@ -1,0 +1,8 @@
+id: sentry-triage
+version: 1
+source: sentry
+event: issue.created
+filter: { data.issue.project.slug: "{name}" }
+action:
+  kind: council
+  question: For {repo}, triage the Sentry issue in this dispatch. Identify the owner, impact, and next diagnostic step.

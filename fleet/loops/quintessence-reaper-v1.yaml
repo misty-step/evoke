@@ -1,0 +1,8 @@
+id: quintessence-reaper
+version: 1
+source: clock
+event: clock.weekly_sunset
+action:
+  kind: run
+  target: "{repo}@{ref}"
+  cmd: evoke reaper --repo {repo} --base {ref} --open-pr

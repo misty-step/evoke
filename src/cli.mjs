@@ -1,3 +1,6 @@
+import { expandFleet, FLEET_SCHEMA } from './fleet.mjs';
+import { runReaper } from './reaper.mjs';
+import { mirariGate, prove } from './mirari.mjs';
 // evoke CLI dispatcher. bin/evoke.mjs is a two-line shim around main().
 
 import { loadConfig } from './config.mjs';
@@ -19,7 +22,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { sha256Hex } from './hash.mjs';
-import { RULE_SOURCES, RulesError, parseRulesDocument, ruleFromFlags } from './rules.mjs';
+import { MAX_DOCUMENT_BYTES, RULE_SOURCES, RulesError, parseRulesDocument, parseYaml, ruleFromFlags } from './rules.mjs';
 import { getProfile, loadProfiles, ProfileError } from './profiles.mjs';
 import { parseVerifyLiveArgs, VERIFY_LIVE_HELP, verifyLive } from './verify-live.mjs';
 import { parseWatchdogArgs, runWatchdog } from './watchdog.mjs';
@@ -31,7 +34,7 @@ const HELP = `evoke ${VERSION} - self-recording execution and a universal cloud 
 Usage:
   evoke run <owner/repo@ref> [--profile <name>] [--profiles-file <file>] [--skills <a,b>]
             [--mcp <a,b>] [--env <KEY>]... [--seat <name>] [--prompt <file>] [--stage <dir>]
-            [--kind <build|verify|deploy|scout|canary|ops>] [--solo-reason <why>]
+            [--kind <build|verify|deploy|scout|canary|ops>] [--solo-reason <why>] [--governance <id,...>]
             [--cost-usd <n>] [--credits-used <n>] [--cost-source <s>] [--cost-detail <json>]
             [--record] [--ttl <sec>] [--depth <n>] [--dry-run] [--json] -- <cmd...>
       --mcp <a,b>      add named MCP servers to the selected profile
@@ -61,6 +64,9 @@ ${VERDICT_HELP}
 ${VERIFY_LIVE_HELP}
   evoke watchdog run [--surfaces all|<id>] [--record] [--alert-log <path>]
                      [--triage-cmd <cmd>] [--cooldown-min <120>] [--json]
+  evoke reaper --repo <owner/repo> --base <branch> [--open-pr]
+  evoke prove --repo <owner/repo> --builder-family <family> --verifier-family <family> [--commit <sha>] [--dispatch-id <id>]
+  evoke mirari-check --repo <owner/repo> --stage <merge|deploy> [--commit <sha>] [--break-glass <reason> | --resolve-debt <id>]
   evoke rules list [--all] [--source <src>] [--json]
   evoke rules add --id <id> --source <src> --event <type> [--repo <owner/repo>] --action-kind <run|council|twincast>
                   [--target <repo@ref>] [--cmd <cmd>] [--preset <p>] [--filter <path=value>]... [--json]
@@ -186,6 +192,11 @@ function readRulesFile(file) {
   } catch (err) {
     throw new UsageError(`cannot read ${file}: ${err.code || err.message}`);
   }
+  if (Buffer.byteLength(text) > MAX_DOCUMENT_BYTES) throw new UsageError('rules file is too large');
+  if (/^schema:\s*evoke\.fleet\/v1\s*$/m.test(text)) {
+    const manifest = parseYaml(text);
+    if (manifest.schema === FLEET_SCHEMA) return { ...expandFleet(file, manifest), fleet: true };
+  }
   return { text, doc: parseRulesDocument(text) };
 }
 
@@ -219,7 +230,8 @@ async function runRules(cfg, opts, io) {
       return 0;
     }
     case 'apply': {
-      const { text, doc } = readRulesFile(opts.file);
+      const { text, doc, fleet } = readRulesFile(opts.file);
+      if (fleet && opts.prune) throw new UsageError('fleet apply cannot prune unrelated rules');
       const yamlSha = await sha256Hex(text);
       const { data } = await request(cfg, 'POST', '/v1/rules/apply', {
         json: { schema: doc.schema, rules: doc.rules, prune: opts.prune, dry_run: opts.dryRun, yaml_sha256: yamlSha },
@@ -359,6 +371,12 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
         if (opts.json || opts.dryRun) emitJson(io, opts.dryRun ? record : { ...record, output_text: undefined, ack: ack?.acked ?? false, queued: ack?.queued ?? null });
         return exitCode;
       }
+      case 'reaper':
+        return await runReaper(cfg, rest, env, io);
+      case 'prove':
+        return await prove(cfg, rest, env, io);
+      case 'mirari-check':
+        return await mirariGate(cfg, rest, env, io);
       case 'profiles':
         return runProfiles(rest, env, io);
       case 'put': {
