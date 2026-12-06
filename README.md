@@ -231,6 +231,8 @@ The signed JSON bundle identifies the Mirari intent in `id`, its actual `surface
 | `cli`, `api_service` | An E2E transcript and either video or journey steps |
 | `formal_spec` | A formal check result with numeric `exit_code: 0` |
 
+Mirari's declared surface kind determines the required evidence. Older intent URLs default to `web_ui` and `cli:` locators to `cli`. Configure ambiguous locators on the trusted runner, for example `EVOKE_D192_SURFACES='{"misty-step/cantrip":{"dictate":"desktop_macos"}}'`. A submitted bundle cannot lower the target's evidence requirements.
+
 Screenshots are an array of raster artifact references. Use content-addressed Record blobs (`r2://blobs/sha256/<digest>`), inline image data URLs, or HTTPS URLs with their hashes in the `screenshot_sha256` map. Videos use `video_url` and `video_sha256`. Evoke reads the media and decodes a frame. Upstream Mirari v2 currently requires a video for every Fresh receipt, including surfaces where D-192 permits a transcript.
 
 Sign the UTF-8 bytes of the key-sorted JSON bundle with the verifier key, then add `signature: { algorithm: "Ed25519", value: "<base64>" }`. For installations with a native Mirari verifier key, supply the additional detached `evoke_sig` on the Mirari v1 attested fields. The full signed D-192 document is the native walkthrough's attestation. Evoke calls `mirari prove <id> --bundle …` to attach it and requires `mirari check --json` to pass across the checkout. Both promotion stages re-read the attached receipts, authenticate the evidence and compare the covered files against the verified commits. A proof for an unchanged unit survives a later proof-only commit.

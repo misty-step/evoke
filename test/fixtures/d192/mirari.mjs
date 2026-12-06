@@ -3,7 +3,8 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 const [verb, id, , bundleFile] = process.argv.slice(2);
-const unit = { id: 'journey', path: 'intent/journey.md', covers: ['README.md'] };
+const surface = /^surface: (.+)$/m.exec(readFileSync('intent/journey.md', 'utf8'))[1];
+const unit = { surface, id: 'journey', path: 'intent/journey.md', covers: ['README.md'] };
 const path = '.mirari/proofs/journey.json';
 if (verb === 'view') console.log(JSON.stringify({ units: [unit] }));
 else if (verb === 'prove' && id === unit.id) {

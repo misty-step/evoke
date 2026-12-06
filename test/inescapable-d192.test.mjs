@@ -82,7 +82,8 @@ for (const sample of [desktop, web]) {
     const { privateKey, publicKey } = generateKeyPairSync('ed25519');
     const env = isolatedEnv({ EVOKE_MIRARI_BIN: mirariBin, EVOKE_URL: edge.url, EVOKE_API_TOKEN: edge.env.EVOKE_API_TOKEN,
       EVOKE_VERIFIER_PK: publicKey.export({ type: 'spki', format: 'pem' }), EVOKE_BUILDER_FAMILY: 'openai',
-      EVOKE_COLD_VERIFIER_FAMILY: 'claude' });
+      EVOKE_COLD_VERIFIER_FAMILY: 'claude',
+      EVOKE_D192_SURFACES: JSON.stringify({ [repo]: { journey: sample.surface_kind } }) });
     const input = join(dir, 'bundle.json');
     const unsigned = { ...sample, commit_sha: git(cwd, 'rev-parse', 'HEAD'), video_url: 'r2://' + key, video_sha256: digest,
       screenshots: ['data:image/png;base64,' + png.toString('base64')] };
@@ -102,6 +103,12 @@ for (const sample of [desktop, web]) {
       assert.notEqual(rejection.code, 0);
       assert.match(rejection.json.error, error);
     }
+    const downgrade = { ...unsigned, surface_kind: 'formal_spec', formal_check: { exit_code: 0 } };
+    await writeFile(input, JSON.stringify({ ...downgrade, signature: { algorithm: 'Ed25519',
+      value: sign(null, Buffer.from(canonicalJson(downgrade)), privateKey).toString('base64') } }));
+    const wrongTarget = await runCli(submit, env, cwd);
+    assert.notEqual(wrongTarget.code, 0);
+    assert.match(wrongTarget.json.error, /differs from target surface/);
     await writeFile(input, JSON.stringify(bundle));
     const result = await runCli(submit, env, cwd);
     assert.equal(result.code, 0, result.stdout + result.stderr);

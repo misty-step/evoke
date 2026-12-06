@@ -325,6 +325,14 @@ async function enforce(cfg, repo, submitted, bin, env, requestedCommit, nativeSi
   if (requestedCommit && requestedCommit !== await git('rev-parse', 'HEAD')) throw new Error('checkout differs from requested promotion commit');
   const head = await git('rev-parse', 'HEAD');
   const { units } = JSON.parse(await mirari('view', '--json'));
+  const routes = JSON.parse(env.EVOKE_D192_SURFACES || '{}');
+  function verifySurface(b, unit) {
+    // Older Mirari intents name a URL or cli:binary. Native apps and APIs need
+    // an explicit operator route when they share that locator with another surface.
+    const expected = routes[repo]?.[unit.id] ?? unit.surface_kind
+      ?? (/^https?:\/\//.test(unit.surface) ? 'web_ui' : unit.surface?.startsWith('cli:') ? 'cli' : undefined);
+    if (b.surface_kind !== expected) throw new Error(`D-192 surface_kind differs from target surface for ${unit.id}`);
+  }
   if (!Array.isArray(units) || !units.length) throw new Error('no Mirari intent units');
   function pathFor(id) {
     if (!nonempty(id) || !id.split('/').every(part => /^[\w-][\w.-]*$/.test(part))) throw new Error('invalid Mirari intent id');
@@ -351,6 +359,7 @@ async function enforce(cfg, repo, submitted, bin, env, requestedCommit, nativeSi
     authenticated(submitted, repo, env);
     const unit = units.find(u => u.id === submitted.id);
     if (!unit) throw new Error('proof id must name a Mirari intent unit');
+    verifySurface(submitted, unit);
     const target = pathFor(unit.id);
     let ancestor = root;
     for (const part of target.slice(root.length + 1).split('/')) {
@@ -378,6 +387,7 @@ async function enforce(cfg, repo, submitted, bin, env, requestedCommit, nativeSi
     const receipt = JSON.parse(await readFile(path, 'utf8'));
     const b = JSON.parse(receipt.walkthrough.attestation);
     authenticated(b, repo, env);
+    verifySurface(b, unit);
     const expected = mirariBundle(b);
     if (receipt.schema !== 'mirari.proof/v2' || receipt.intent !== unit.id || b.id !== unit.id
         || !objectId.test(receipt.ground_tree) || (b.ground_tree && b.ground_tree !== receipt.ground_tree)
