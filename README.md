@@ -266,6 +266,21 @@ All three commands support `--json`. Deck creation defaults to a blind visual de
 
 Repeat `add-candidate` to submit more entries, or use one file for a batch of 5, 10, or 20. The file wraps candidates in a `{"candidates":[...]}` object. Each entry takes `title`, optional `id` and `body`, a `media` object (`desktop`, `desktop_dark`, `mobile`, `video`, `preview_url`, `images`), and optional `provenance` (`label`, `engine`, `model`, `cost_usd`, `run_id`, `artifact_url`). Use artifact URLs Verdict can access.
 
+## Evolve a Verdict deck
+
+```bash
+evoke evolve --deck mirari-landing --feedback 'Clarify the visual hierarchy. Make typography more confident.' --json
+evoke evolve --deck mirari-landing --feedback 'Clarify the visual hierarchy.' --apply
+evoke verdict add-candidate --deck mirari-landing --title 'Editorial study' \
+  --desktop https://assets.example/a/02/desktop.png --generation 2 --parent-id candidate-01 --origin mutation
+```
+
+`evoke evolve` uses pooled Elo from the deck's default Verdict lens. It treats candidates without generation metadata as Gen 1, then plans two survivors, three single-variable mutations, and two wildcard explorations by default. Survivors stay in the deck as head-to-head baselines. `--survivors`, `--mutations`, and `--wildcards` accept zero. `--generation` sets the target and uses the latest earlier generation as the source. When there are no eligible parents, the plan contains only wildcard briefs.
+
+Planning reads Verdict. `--apply` also records `evoke.evolution.planned` in Evoke using `EVOKE_API_TOKEN`. Reapplying an identical plan produces one event. `--dry-run` takes precedence over `--apply`.
+
+Attach lineage when submitting finished candidates. `--generation` takes a positive integer and `--origin` takes `survivor`, `mutation`, or `wildcard`. With `--file`, set `lineage` or `provenance.lineage` to an object such as `{"generation":2,"parent_id":"candidate-01","origin":"mutation"}`. Wildcards can omit `parent_id` or set it to `null` in the file. Verdict keeps lineage in rank provenance. Use neutral titles, bodies, and IDs in blind decks.
+
 ## Cost and usage
 
 Use `--cost-usd`, `--credits-used`, `--cost-source`, and `--cost-detail '{"images_generated":2}'` to attach optional telemetry to `evoke run`. On `evoke twincast`, the values apply **to each arm**. Use `evoke cost log` for independent or differently priced arm usage.
@@ -305,9 +320,11 @@ evoke watchdog run --surfaces all --record --json
 
 `npm run deploy` preflights Chrome, deploys Evoke with the current Git SHA, then requires `verify-live` to pass on `evoke-public` at desktop and mobile widths. Use the same post-deploy step in each surface's deployment job and require its exit status before marking a release successful. The gate runs after the deployment reaches production.
 
-The verifier uses the nine surfaces in [config/surfaces.json](config/surfaces.json). With no target it sweeps all nine. A single target uses the desktop viewport by default. `--mobile` adds a 390×844 mobile viewport. Configured health checks require HTTP 200. `--expect-release` also requires the health JSON's `release` field to equal the SHA. A custom URL uses `/healthz` when an expected release is supplied. The report and PNGs are saved under `--out`, or in a per-run directory under `EVOKE_OUT` or Evoke's state directory. `--record` also files evidence in the Record.
+The verifier sweeps all ten surfaces in [config/surfaces.json](config/surfaces.json) when run without a target. A single target uses the desktop viewport by default. `--mobile` adds a 390×844 mobile viewport. Configured health checks require HTTP 200. `--expect-release` also requires the health JSON's `release` field to equal the SHA. A custom URL uses `/healthz` when an expected release is supplied. The report and PNGs are saved under `--out`, or in a per-run directory under `EVOKE_OUT` or Evoke's state directory. `--record` also files evidence in the Record.
 
 Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` on the verify runner for protected surfaces. The `ARTIFACTS_ACCESS_CLIENT_ID` and `ARTIFACTS_ACCESS_CLIENT_SECRET` pair is also accepted. Use only a service token scoped to the production surfaces. Google Chrome is discovered by channel, or through `EVOKE_CHROME_EXECUTABLE` for a custom installation. Set `EVOKE_CHROME_HEADED=1` for local walkthroughs. Exit codes are `0` for a pass, `2` for an application failure, `3` for missing or denied Access credentials, and `4` for a runner or evidence error.
+
+`upkeep-app` uses `UPKEEP_ACCESS_CLIENT_ID` and `UPKEEP_ACCESS_CLIENT_SECRET` when both are set. Otherwise it uses the complete `OVERMIND_ACCESS_CLIENT_ID` and `OVERMIND_ACCESS_CLIENT_SECRET` pair. Its boot check requires rendered tabs and settled same-origin requests. Upkeep's boot assets are also behind Access, so the verifier authenticates the exact asset paths in the registry.
 
 On Persephone, put `evoke` and Node on the systemd user service's PATH and install with `scripts/install-watchdog-timer.sh`. Set `EVOKE_API_TOKEN` and the Access pair in the service environment or `~/.config/evoke/watchdog.env`. Keep that file private. The user manager needs to stay running across logouts for the quarter-hour timer. The `live-watchdog` rule offers a dispatch-based scheduler for a real-Chrome runner. Operate one scheduler for a given set of surfaces so recovery counts distinct ticks.
 

@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { call, makeEnv, startEdge } from './helpers/edge.mjs';
 import { isolatedEnv, runCli } from './helpers/cli.mjs';
+import { loadConfig } from '../src/config.mjs';
+import { parseVerifyLiveArgs } from '../src/verify-live.mjs';
 import { parseWatchdogArgs, runWatchdog } from '../src/watchdog.mjs';
 
 const SURFACE = 'verdict-app';
@@ -24,6 +27,72 @@ function tick(step, status, extra = {}) {
   return { id: `tick-${step}`, checked_at: new Date(BASE + step * 60_000).toISOString(),
     duration_ms: 21, results: [result(status)], ...extra };
 }
+
+test('watchdog records all ten registry surfaces and checks both viewports on a full tick', async (t) => {
+  const edge = await startEdge();
+  t.after(() => edge.close());
+  const cfg = { url: edge.url, token: edge.env.EVOKE_API_TOKEN };
+  const opts = parseWatchdogArgs(['run', '--surfaces', 'all', '--record']);
+  const { report, exitCode } = await runWatchdog(cfg, opts, {}, { verify: async (_cfg, { surfaces, mobile }) => {
+    assert.equal(mobile, true);
+    assert.equal(surfaces.length, 10);
+    return { report: { results: surfaces.map(({ id }) => ({ surface_id: id, status: 'PASS', failures: [] })) } };
+  } });
+  assert.equal(exitCode, 0);
+  assert.equal(report.recorded, true);
+  const snapshot = await (await call(edge.env, 'GET', STATUS)).json();
+  assert.equal(Object.keys(snapshot.surfaces).length, 10);
+  assert.equal(snapshot.surfaces['upkeep-app'].status, 'PASS');
+});
+
+test('Upkeep Watchdog checks protected health, tabs, assets and boot API with dedicated or fallback credentials',
+  { timeout: 35_000 }, async (t) => {
+    const calls = [];
+    const dedicated = ['fixture-upkeep-id', 'fixture-upkeep-secret'];
+    const fallback = ['fixture-overmind-id', 'fixture-overmind-secret'];
+    const assets = {
+      '/': ['text/html', `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+        <link rel="icon" href="/mark.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/public.css">
+        <nav><div id="tabs"></div></nav><script type="module" src="/app.mjs"></script>`],
+      '/healthz': ['application/json', '{}'],
+      '/api/state': ['application/json', '{"tab":"Intake"}'],
+      '/style.css': ['text/css', 'nav a { display: inline-block; padding: 8px; }'],
+      '/mark.svg': ['image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16"/></svg>'],
+      '/public.css': ['text/css', 'body { margin: 0; }'],
+      '/app.mjs': ['text/javascript', `const { tab } = await (await fetch('/api/state')).json();
+        const link = document.createElement('a'); link.href = '#intake'; link.textContent = tab;
+        document.querySelector('#tabs').append(link);`],
+    };
+    const site = createServer((req, res) => {
+      const path = req.url;
+      const pair = [req.headers['cf-access-client-id'], req.headers['cf-access-client-secret']];
+      calls.push({ path, pair });
+      const asset = assets[path];
+      if (!asset) return res.writeHead(404).end();
+      if (path !== '/public.css' && ![dedicated, fallback].some(([id, secret]) => id === pair[0] && secret === pair[1])) {
+        return res.writeHead(403).end();
+      }
+      res.writeHead(200, { 'content-type': asset[0] }).end(asset[1]);
+    });
+    await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise((resolve) => site.close(resolve)));
+    const opts = parseWatchdogArgs(['run', '--surfaces', 'upkeep-app']);
+    assert.deepEqual(opts.surfaces[0].accessScopedPaths, ['/', '/api/', '/healthz']);
+    const url = `http://127.0.0.1:${site.address().port}/`;
+    opts.surfaces = parseVerifyLiveArgs(['--surface', 'upkeep-app', '--url', url, '--auth', 'cloudflare-access']).surfaces;
+    const env = isolatedEnv({ CF_ACCESS_CLIENT_ID: 'verdict-id', CF_ACCESS_CLIENT_SECRET: 'verdict-secret',
+      UPKEEP_ACCESS_CLIENT_ID: dedicated[0], UPKEEP_ACCESS_CLIENT_SECRET: dedicated[1],
+      OVERMIND_ACCESS_CLIENT_ID: fallback[0], OVERMIND_ACCESS_CLIENT_SECRET: fallback[1] });
+    t.after(() => rm(join(env.EVOKE_STATE_DIR, '..'), { recursive: true, force: true }));
+    for (const [incoming, expected] of [[env, dedicated], [{ ...env, UPKEEP_ACCESS_CLIENT_SECRET: '' }, fallback]]) {
+      calls.length = 0;
+      const { report, exitCode } = await runWatchdog(loadConfig(incoming), opts, incoming, { wait: async () => {} });
+      assert.equal(exitCode, 0, JSON.stringify(report.results));
+      assert.equal(report.results[0].surface_id, 'upkeep-app');
+      assert.deepEqual([...new Set(calls.map(({ path }) => path))].sort(), Object.keys(assets).sort());
+      for (const { path, pair } of calls) assert.deepEqual(pair, path === '/public.css' ? [undefined, undefined] : expected, path);
+    }
+  });
 
 test('Worker opens only confirmed incidents and requires two consecutive clean ticks', async () => {
   const env = makeEnv();

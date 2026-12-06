@@ -275,6 +275,57 @@ test('Verdict CLI sends batches of 5, 10 and 20 and validates the whole batch be
     [5, 10, 20].map((size) => ['/api/lists/landing/items', size]));
 });
 
+test('Verdict stores flag and file lineage in private provenance without changing blind content', async (t) => {
+  const { calls, cli, dir } = await initiativeServer(t);
+  const base = ['add-candidate', '--deck', 'landing', '--json'];
+  const title = 'Editorial layout';
+  const body = 'A compact composition with a clear starting point.';
+  const fields = ['--id', 'candidate-02', '--title', title, '--body', body];
+  const flags = ['--generation', '2', '--parent-id', 'candidate-01', '--origin', 'mutation'];
+  assert.equal((await cli([...base, ...fields, ...flags])).code, 0);
+  const lineage = { generation: 2, parent_id: 'candidate-01', origin: 'mutation' };
+  assert.deepEqual(calls[0].body.candidates[0], {
+    id: 'candidate-02', title, body, media: {}, lineage, provenance: { lineage },
+  });
+
+  const file = join(dir, 'lineage.json');
+  const wildcard = { generation: 2, parent_id: null, origin: 'wildcard' };
+  const write = (candidates) => writeFileSync(file, JSON.stringify({ candidates }));
+  const batch = [...base, '--file', file];
+  const survivor = { generation: 2, parent_id: 'candidate-04', origin: 'survivor' };
+  write([{ id: 'candidate-03', title, body, lineage: wildcard }, {
+    id: 'candidate-04', title, body, provenance: { engine: 'custom-engine', lineage: { generation: 1 } },
+  }, { id: 'candidate-05', title, body, lineage: survivor }]);
+  assert.equal((await cli(batch)).code, 0);
+  assert.deepEqual(calls[1].body.candidates, [{ id: 'candidate-03', title, body, lineage: wildcard, provenance: { lineage: wildcard } }, {
+    id: 'candidate-04', title, body, lineage: { generation: 1 }, provenance: { engine: 'custom-engine', lineage: { generation: 1 } },
+  }, { id: 'candidate-05', title, body, lineage: survivor, provenance: { lineage: survivor } }]);
+
+  for (const [extra, expected] of [
+    [['--generation', '0'], /positive integer/],
+    [['--generation', '1.5'], /positive integer/],
+    [['--origin', 'crossover'], /origin must be/],
+    [['--origin', 'wildcard', '--parent-id', 'candidate-01'], /cannot have a parent/],
+    [['--parent-id', 'candidate-02'], /different candidate ID/],
+    [['--parent-id', '../candidate-01'], /candidate ID/],
+    [[...flags, '--title', 'Mutation study'], /provenance/],
+    [[...flags, '--body', 'A new concept from candidate-01.'], /provenance/],
+    [[...flags, '--body', 'The concept for Gen 2.'], /provenance/],
+  ]) {
+    const result = await cli([...base, ...fields, ...extra]);
+    assert.equal(result.code, 2, result.stdout);
+    assert.match(result.json.error, expected);
+  }
+  assert.equal((await cli([...batch, '--generation', '2'])).code, 2);
+  write([{ title, body, lineage: { generation: '2' } }]);
+  assert.match((await cli(batch)).json.error, /positive integer/);
+  write([{ title, body, lineage, provenance: { lineage: wildcard } }]);
+  assert.match((await cli(batch)).json.error, /conflict/);
+  write([{ title, body: 'A new wildcard composition.', lineage: wildcard }]);
+  assert.match((await cli(batch)).json.error, /provenance/);
+  assert.equal(calls.length, 2);
+});
+
 test('initiative defaults and batch validation apply to direct callers before any HTTP request', async () => {
   assert.deepEqual(initiativeDeck({ title: '  Landing review  ' }), {
     title: 'Landing review', question: 'Which is better?', description: undefined, kind: 'visual', blind: true,

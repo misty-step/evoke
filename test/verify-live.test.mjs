@@ -11,16 +11,16 @@ import { CLIENT_ID, CLIENT_SECRET, RELEASE, startLiveSite } from './helpers/live
 import { inspectLandmark, installRouting, parseVerifyLiveArgs } from '../src/verify-live.mjs';
 import { verdictContentCounts, verifyVerdictJourney } from '../src/verdict-journey.mjs';
 
-test('canonical registry holds all nine surfaces and a full sweep checks both viewports', () => {
+test('canonical registry holds all ten surfaces and a full sweep checks both viewports', () => {
   const { surfaces, mobile } = parseVerifyLiveArgs(['--all']);
   assert.equal(mobile, true);
   assert.deepEqual(surfaces.map(({ id }) => id), [
-    'verdict-public', 'verdict-app', 'overmind-app', 'scry-public', 'evoke-public',
+    'verdict-public', 'verdict-app', 'overmind-app', 'upkeep-app', 'scry-public', 'evoke-public',
     'mirari-public', 'spellbook-public', 'auth-public', 'mistystep-public',
   ]);
   assert.deepEqual(surfaces[1].accessScopedPaths, ['/app', '/app/', '/api/']);
   assert.equal(surfaces[1].journey, 'verdict-open-queue');
-  assert.equal(surfaces[7].extraChecks[0].path, '/api/auth/.well-known/openid-configuration');
+  assert.equal(surfaces[8].extraChecks[0].path, '/api/auth/.well-known/openid-configuration');
   assert.throws(() => parseVerifyLiveArgs(['--all', '--url', 'http://localhost']), /cannot be combined/);
 });
 

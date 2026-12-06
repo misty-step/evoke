@@ -250,13 +250,17 @@ export async function postVerdictDuel(cfg, payload) {
   return res;
 }
 
-const CANDIDATE_FIELDS = ['id', 'title', 'body', 'media', 'provenance'];
+const CANDIDATE_FIELDS = ['id', 'title', 'body', 'media', 'provenance', 'lineage'];
 const PROVENANCE_FIELDS = ['label', 'engine', 'model', 'cost_usd', 'run_id', 'artifact_url'];
+const LINEAGE_FIELDS = ['generation', 'parent_id', 'origin'];
+const CANDIDATE_ID = /^[\w-]{1,128}$/;
+const LINEAGE_ORIGINS = ['survivor', 'mutation', 'wildcard'];
+const LINEAGE_SPOILER = /(?<![\p{L}\p{N}])(?:survivors?|mutations?|wild[\s_-]*cards?|gen(?:eration)?[\s._-]*\d+)(?![\p{L}\p{N}])/iu;
 const DECK_MEDIA = ['desktop', 'desktop_dark', 'mobile', 'video', 'images', 'preview_url'];
 const DECK_PROVENANCE = /(?<![\p{L}\p{N}])(?:linen|juice|chatgpt)(?![\p{L}\p{N}])/iu;
 const DECK_RUNNER = /\b(?:exitCode|stderrOffset)\b|["']type["']\s*:\s*["']exit["']/i;
 
-function blindVisible(text, patterns) {
+function blindVisible(text, patterns, lineage = false) {
   if (typeof text !== 'string') return false;
   // Decode nested escapes without allowing unbounded work on URL input.
   for (let i = 0; /%[\da-f]{2}/i.test(text); i += 1) {
@@ -268,7 +272,8 @@ function blindVisible(text, patterns) {
     }
   }
   const normalized = text.normalize('NFKC').replace(/\p{Cf}/gu, '');
-  return !DECK_PROVENANCE.test(normalized) && redactTerms(normalized, patterns) === normalized;
+  return !DECK_PROVENANCE.test(normalized) && !(lineage && LINEAGE_SPOILER.test(normalized))
+    && redactTerms(normalized, patterns) === normalized;
 }
 
 export function deckSlug(id) {
@@ -297,11 +302,43 @@ function checkFields(value, fields) {
   }
 }
 
+export function parseGeneration(value) {
+  const generation = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(generation) || generation < 1) {
+    throw new UsageError('--generation must be a positive integer');
+  }
+  return generation;
+}
+
+function candidateLineage(candidate) {
+  const lineage = {};
+  for (const input of [candidate.provenance?.lineage, candidate.lineage]) {
+    if (input === undefined) continue;
+    checkFields(input, LINEAGE_FIELDS);
+    for (const [key, value] of Object.entries(input)) {
+      if (Object.hasOwn(lineage, key) && lineage[key] !== value) throw new UsageError('Candidate lineage fields conflict');
+      lineage[key] = value;
+    }
+  }
+  const { generation, parent_id, origin } = lineage;
+  if (generation !== undefined && (!Number.isSafeInteger(generation) || generation < 1)) {
+    throw new UsageError('Candidate lineage generation must be a positive integer');
+  }
+  if (parent_id != null && (typeof parent_id !== 'string' || !CANDIDATE_ID.test(parent_id) || parent_id === candidate.id)) {
+    throw new UsageError('Candidate lineage parent_id must be a different candidate ID');
+  }
+  if (origin !== undefined && !LINEAGE_ORIGINS.includes(origin)) {
+    throw new UsageError(`Candidate lineage origin must be ${LINEAGE_ORIGINS.join(', ')}`);
+  }
+  if (origin === 'wildcard' && parent_id != null) throw new UsageError('Wildcard candidates cannot have a parent_id');
+  return Object.keys(lineage).length ? lineage : undefined;
+}
+
 function candidateVisibleFields(candidate) {
   checkFields(candidate, CANDIDATE_FIELDS);
   const { id, title, body = '', media = {}, provenance = {} } = candidate;
   checkFields(media, DECK_MEDIA);
-  checkFields(provenance, PROVENANCE_FIELDS);
+  checkFields(provenance, [...PROVENANCE_FIELDS, 'lineage']);
   if ([id, title, body, ...PROVENANCE_FIELDS.filter((field) => field !== 'cost_usd').map((field) => provenance[field])]
     .some((value) => value !== undefined && typeof value !== 'string')) {
     throw new UsageError('Candidate text and provenance fields must be strings');
@@ -309,7 +346,7 @@ function candidateVisibleFields(candidate) {
   if (provenance.cost_usd !== undefined && (!Number.isFinite(provenance.cost_usd) || provenance.cost_usd < 0)) {
     throw new UsageError('Candidate cost_usd must be a nonnegative number');
   }
-  if (id !== undefined && !/^[\w-]{1,128}$/.test(id)) throw new UsageError('Candidate ID must be an opaque slug');
+  if (id !== undefined && !CANDIDATE_ID.test(id)) throw new UsageError('Candidate ID must be an opaque slug');
 
   if (!title?.trim() || /^build\s+result$/i.test(title.trim()) || DECK_RUNNER.test(title) || DECK_RUNNER.test(body)) {
     throw new UsageError('Candidate requires a meaningful title and human-readable content (avoid "Build result" and raw runner output)');
@@ -345,6 +382,20 @@ export async function listVerdictDecks(cfg) {
   return data;
 }
 
+export async function getVerdictStandings(cfg, slug) {
+  const list = deckSlug(slug);
+  const { data: deck } = await initiativeRequest(cfg, 'GET', `/api/decks/${list}`);
+  if (deck?.kind !== 'ranking' || deck.list !== list || typeof deck.lens !== 'string' || !deck.lens) {
+    throw new ApiError('Verdict returned an invalid ranking deck');
+  }
+  const { data } = await initiativeRequest(cfg, 'GET', `/api/lists/${list}/lenses/${encodeURIComponent(deck.lens)}/rank?judge=all`);
+  if (!Array.isArray(data?.rows) || data.rows.some((row) => typeof row?.id !== 'string'
+    || !CANDIDATE_ID.test(row.id) || !Number.isFinite(row.rating ?? row.elo))) {
+    throw new ApiError('Verdict returned invalid Elo standings');
+  }
+  return data;
+}
+
 export async function createVerdictDeck(cfg, options) {
   const payload = initiativeDeck(options);
   const path = payload.cadence === undefined ? '/api/lists' : '/api/decks';
@@ -357,16 +408,25 @@ export async function addVerdictCandidates(cfg, deck, candidates, { blind = true
   const path = `/api/lists/${deckSlug(deck)}/items`;
   if (!Array.isArray(candidates) || !candidates.length) throw new UsageError('Provide at least one candidate');
   const visible = candidates.map(candidateVisibleFields);
+  const lineages = candidates.map(candidateLineage);
   if (blind) {
     const patterns = declaredPatterns(candidates.flatMap(({ provenance = {} }) =>
       [provenance.engine, provenance.model, provenance.label]).filter(Boolean));
-    for (const { text, urls } of visible) {
-      if ([...text, ...urls].some((value) => !blindVisible(value, patterns)) || urls.some((url) => !safeUrl(url, patterns))) {
+    for (const [i, { text, urls }] of visible.entries()) {
+      const lineage = lineages[i];
+      const textPatterns = lineage?.parent_id ? [...patterns, ...declaredPatterns([lineage.parent_id])] : patterns;
+      if (text.some((value) => !blindVisible(value, textPatterns, Boolean(lineage)))
+        || urls.some((url) => !blindVisible(url, patterns) || !safeUrl(url, patterns))) {
         throw new UsageError('Blind candidate contains provenance or unsafe data in visible fields or media URLs');
       }
     }
   }
-  const submission = candidates.map((candidate) => ({ ...candidate, id: candidate.id ?? randomUUID() }));
+  const submission = candidates.map((candidate, i) => {
+    const lineage = lineages[i];
+    return { ...candidate, id: candidate.id ?? randomUUID(), ...(lineage && {
+      lineage, provenance: { ...candidate.provenance, lineage },
+    }) };
+  });
   if (new Set(submission.map(({ id }) => id)).size !== submission.length) {
     throw new UsageError('Candidate IDs must be unique within a batch');
   }
@@ -410,6 +470,7 @@ export const VERDICT_HELP = `  evoke verdict decks [--json]
                               [--desktop <url>] [--desktop-dark <url>] [--mobile <url>]
                               [--video <url>] [--preview <url>] [--image <url>]...
                               [--label <l>] [--engine <e>] [--model <m>] [--cost-usd <n>]
+                              [--generation <n>] [--parent-id <id>] [--origin survivor|mutation|wildcard]
                               [--run-id <r>] [--artifact-url <u>] [--open] [--json]
   evoke verdict add-candidate --deck <slug> --file <candidates.json> [--open] [--json]`;
 
@@ -421,7 +482,7 @@ export function parseVerdictArgs(argv) {
     case 'deck-create': fields = ['id', 'title', 'question', 'description', 'kind', 'cadence']; break;
     case 'add-candidate':
       fields = ['deck', 'file', 'id', 'title', 'body', 'desktop', 'desktop-dark', 'mobile', 'video', 'preview',
-        'label', 'engine', 'model', 'cost-usd', 'run-id', 'artifact-url'];
+        'label', 'engine', 'model', 'cost-usd', 'run-id', 'artifact-url', 'generation', 'parent-id', 'origin'];
       break;
     default: throw new UsageError('usage: evoke verdict <decks|deck-create|add-candidate>');
   }
@@ -454,9 +515,15 @@ export function candidatesFromFlags(flags) {
     desktop: flags.desktop, desktop_dark: flags['desktop-dark'], mobile: flags.mobile,
     video: flags.video, images: flags.image, preview_url: flags.preview,
   };
+  const lineage = {
+    ...(flags.generation !== undefined && { generation: parseGeneration(flags.generation) }),
+    ...(flags['parent-id'] !== undefined && { parent_id: flags['parent-id'] }),
+    ...(flags.origin !== undefined && { origin: flags.origin }),
+  };
   return [{
     id: flags.id, title: flags.title ?? 'Visual candidate', body: flags.body,
     media,
+    ...(Object.keys(lineage).length && { lineage }),
     provenance: {
       label: flags.label, engine: flags.engine, model: flags.model, run_id: flags['run-id'],
       artifact_url: flags['artifact-url'],
