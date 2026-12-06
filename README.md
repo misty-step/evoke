@@ -214,19 +214,30 @@ To send both arms to one Initiative Elo Deck, add `--deck <slug>` to the twincas
 
 Signed GitHub pushes continue to emit `git/push`. If a push lists added, modified, or removed paths under `intent/` or at `DESIGN.md`, it also emits `mirari.intent.changed` from source `mirari` with the ref, before and after commits, and sorted paths. Each delivery gets one intent event and one dispatch per matching rule version. To activate the Evoke proof dispatch, run `evoke rules apply -f fleet/intent-proof.yaml`.
 
-The dispatch runner checks out `payload.after` and supplies it as `EVOKE_EVENT_COMMIT` and the queue row's ID as `EVOKE_DISPATCH_ID`. Run on a trusted host with the repo's dev dependencies installed. Set `EVOKE_BUILDER_FAMILY`, `EVOKE_COLD_VERIFIER_FAMILY`, and `EVOKE_COLD_VERIFIER` in the runner configuration. The verifier executable receives `--repo OWNER/REPO --commit SHA --video PATH`, runs the end-user journey in its own verifier environment, records the desktop and phone journeys in a fast-start H.264 MP4 at PATH, and prints one JSON attestation containing `commit`, `verifier_family`, and `passed`. The trusted runner configuration assigns actual independent families to the build and verification tasks.
+Run the gate in the target checkout on a trusted runner with Git, FFmpeg and Mirari installed. The runner sets `EVOKE_BUILDER_FAMILY`, `EVOKE_COLD_VERIFIER_FAMILY` and the cold verifier's Ed25519 public key (SPKI PEM) in `EVOKE_VERIFIER_PK`. Keep the signing key and runner configuration outside builder control. Pin the runner's Mirari installation with `EVOKE_MIRARI_BIN` or pin a supplied executable by its hex digest in `EVOKE_MIRARI_SHA256`.
 
 ```sh
-proof_file="$(mktemp)"
-evoke prove --repo misty-step/evoke --builder-family builder --verifier-family cold > "$proof_file"
+evoke ship --repo misty-step/evoke --proof /tmp/verified-bundle.json --json
 evoke mirari-check --repo misty-step/evoke --stage merge --commit "$PR_HEAD_SHA"
 npm run deploy
-npm run deploy -- --break-glass "Restore service after the edge incident"
 ```
 
-`evoke prove` requires a clean checkout and runs `npm run verify:formal` and the lifecycle replay tests before starting the cold walkthrough. It emits the Evoke `mirari.proof/v2` envelope to stdout after the Record acknowledges the video and the run settles. The walkthrough URL reads the content-addressed R2 object through the Record using its bearer token. Set `EVOKE_VERIFIER_SK` to an Ed25519 PKCS#8 PEM for a base64 signature over the UTF-8 bytes of the key-sorted JSON document with the `signature` field omitted. The upstream `mirari prove` command requires a `mirari.bundle/v1` input with its own walkthrough attestation and signature format.
+The signed JSON bundle identifies the Mirari intent in `id`, its actual `surface`, `surface_kind`, `repo` and full Git `commit_sha`. Both `builder` and `verifier` identify their `family`, `model` and `harness`. The verifier supplies `verdict` (`PASS` or `PASS_WITH_MINOR_FINDINGS`) and evidence for the surface.
 
-Run `mirari-check` as a required check for the exact merge commit being considered. Deploy calls the same helper before applying remote migrations or publishing. The helper invokes `mirari check` by default. For Mirari builds that expose the gate as `mirari gate`, set `EVOKE_MIRARI_GATE_VERB=gate`. An explicit break-glass action requires a durable `debt.opened` acknowledgement, names the repo, commit, stage and reason, and expires after 24 hours. A retry preserves the deadline. After the gate passes, close the debt with `evoke mirari-check --repo OWNER/REPO --stage deploy --resolve-debt ID`.
+| Surface | Evidence |
+| --- | --- |
+| `web_ui` | `screenshots`, end-user `e2e_log`, numeric `console_errors: 0`, and either video or `headed: true` with journey `steps` |
+| `desktop_macos` | `target_host: "macos"`, native screenshots and an end-user E2E transcript |
+| `cli`, `api_service` | An E2E transcript and either video or journey steps |
+| `formal_spec` | A formal check result with numeric `exit_code: 0` |
+
+Mirari's declared surface kind determines the required evidence. Older intent URLs default to `web_ui` and `cli:` locators to `cli`. Configure ambiguous locators on the trusted runner, for example `EVOKE_D192_SURFACES='{"misty-step/cantrip":{"dictate":"desktop_macos"}}'`. A submitted bundle cannot lower the target's evidence requirements.
+
+Screenshots are an array of raster artifact references. Use content-addressed Record blobs (`r2://blobs/sha256/<digest>`), inline image data URLs, or HTTPS URLs with their hashes in the `screenshot_sha256` map. Videos use `video_url` and `video_sha256`. Evoke reads the media and decodes a frame. Upstream Mirari v2 currently requires a video for every Fresh receipt, including surfaces where D-192 permits a transcript.
+
+Sign the UTF-8 bytes of the key-sorted JSON bundle with the verifier key, then add `signature: { algorithm: "Ed25519", value: "<base64>" }`. For installations with a native Mirari verifier key, supply the additional detached `evoke_sig` on the Mirari v1 attested fields. The full signed D-192 document is the native walkthrough's attestation. Evoke calls `mirari prove <id> --bundle …` to attach it and requires `mirari check --json` to pass across the checkout. Both promotion stages re-read the attached receipts, authenticate the evidence and compare the covered files against the verified commits. A proof for an unchanged unit survives a later proof-only commit.
+
+Fleet dispatches can also use `evoke prove --repo … --builder-family … --verifier-family … --commit … --dispatch-id …`. The runner runs the repository checks, invokes `EVOKE_COLD_VERIFIER --repo OWNER/REPO --commit SHA --video PATH` and uploads its fast-start H.264 recording. The verifier returns `commit`, `verifier_family`, `passed` and `evidence` containing the D-192 fields. The trusted runner signs with `EVOKE_VERIFIER_SK` (Ed25519 PKCS#8 PEM) and completes the lifecycle only after proof attachment and the repository gate.
 
 The Worker exposes `POST /v1/run-lifecycle` for lifecycle actions and `GET /v1/run-lifecycle/:id/debits` for committed operation debits and their exact total in microdollars. Use the dispatch ID as the run ID to link the queue and lifecycle. Expired running leases receive terminal receipts at a scheduled tick or on the next action against the run. `npm run verify:formal` runs scripted Quint tests and seeded bounded simulations over two runs. The Node replay suite checks the same properties against the Worker and its D1 tables.
 

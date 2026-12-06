@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 
-const bannedCopy = ['knowledge compounds. like a misty step', 'supercharge', 'revolutionize', 'unlock the power'];
+const bannedCopy = ['knowledge compounds.', 'like a misty step', 'supercharge', 'revolutionize', 'unlock the power'];
 const mistyCopy = ['$7,500', '14-day'];
 const staffNav = ['Admin Org Agent', "Jake's Field", 'Upkeep'];
 export const laws = [

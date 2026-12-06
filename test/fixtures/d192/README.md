@@ -1,0 +1,3 @@
+The Cantrip PNG is the guest screenshot of the copied cleanup result from [Cantrip PR 261](https://github.com/misty-step/cantrip/pull/261). The MP4 sequences three screenshots from that same macOS 27 audio-to-text run (preflight, copied text before approval, and copied text after approval). It is a walkthrough of archived frames. The source run used BlackHole, public JFK audio, local Parakeet, and the guest clipboard.
+
+The web PNG and WebM were captured in headed Chrome while serving this repository's site over local HTTP, clicking Verbs, and checking the resulting fragment and console. These assets exercise decoding, digest verification and receipt attachment in disposable Git repositories. The suite signs fixture identities with ephemeral keys.

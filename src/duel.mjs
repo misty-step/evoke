@@ -5,7 +5,7 @@ import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { newId, sha256Hex } from './hash.mjs';
 import { resolveRemoteRef } from './git.mjs';
-import { commandString, executeRun, prepareRunInputs, readPromptFile } from './run.mjs';
+import { TWINCAST_BUILD_COMMAND, commandString, executeRun, prepareRunInputs, readPromptFile } from './run.mjs';
 import { request } from './api.mjs';
 import { enqueue, flushOutbox } from './outbox.mjs';
 import {
@@ -144,9 +144,15 @@ const VALUE_FLAGS = new Map([
   ['--profile', 'profile'], ['--profiles-file', 'profilesFile'], ['--ttl', 'ttl'], ['--env', 'env'],
 ]);
 
+export function rejectVerificationBypass(flags) {
+  const flag = flags.find(arg => /^--(?:skip-verify|solo-reason)(?:=|$)/.test(arg));
+  if (flag) throw new UsageError(`${flag.split('=')[0]} was removed with build escape hatches. Agent builds must use ${TWINCAST_BUILD_COMMAND} (or evoke duel).`);
+}
+
 export function parseTwincastArgs(argv) {
   const dd = argv.indexOf('--');
   const flags = dd === -1 ? argv : argv.slice(0, dd);
+  rejectVerificationBypass(flags);
   const cmd = dd === -1 ? [] : argv.slice(dd + 1);
   const opts = { judge: 'human', dryRun: false, json: false, record: false, ttl: null, envKeys: [], commands: {} };
   const shared = { cmd: cmd.length ? commandString(cmd).trim() : null, skill: [], mcp: [], model: null, effort: null, prompt: null };
