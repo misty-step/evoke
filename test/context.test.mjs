@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { request } from '../src/api.mjs';
-import { compileContext, checkHtmlAgainstContext, readContextDir } from '../src/context.mjs';
+import { calibratedCriticConfig, compileContext, checkHtmlAgainstContext, DEFAULT_VISUAL_CRITIC_SEAT, readContextDir } from '../src/context.mjs';
 import { isolatedEnv, runCli } from './helpers/cli.mjs';
 import { startEdge, TEST_SECRETS } from './helpers/edge.mjs';
 import { makeRemote } from './helpers/gitrepo.mjs';
@@ -91,6 +91,27 @@ test('live bundle ranks judged candidates, includes all notes and routing, and r
   assert.equal(degraded.metadata.sources.votes, 'unavailable');
   assert.equal(degraded.metadata.loved[0].id, 'star');
   assert.match(degraded.files['science-context.md'], /test-model/);
+});
+
+test('context CLI publishes the calibrated visual critic in JSON and science Markdown', async (t) => {
+  const dir = await temp(t);
+  const env = isolatedEnv({ VERDICT_URL: '' });
+  t.after(() => rm(dirname(env.EVOKE_STATE_DIR), { recursive: true, force: true }));
+  const result = await runCli(['context', '--out', dir, '--json'], env);
+  assert.equal(result.code, 0, result.stderr);
+  const critic = result.json.calibrated_critic;
+  assert.equal(DEFAULT_VISUAL_CRITIC_SEAT, 'claude-fable-5-2');
+  assert.deepEqual(critic, calibratedCriticConfig());
+  assert.equal(critic.seat, DEFAULT_VISUAL_CRITIC_SEAT);
+  assert.match(result.json.routing[critic.seat], /default pixel and visual taste critic/i);
+  assert.equal(critic.harness, 'claude-code');
+  assert.equal(critic.effort, 'default');
+  assert.match(critic.rubric, /evoke context \+ ibelick\/extract-taste/);
+  assert.match(critic.evidence, /192 .*held-out blind judgments across 16 Phaedrus Verdict decks/);
+  assert.match(critic.evidence, /13 of 16 \(81\.2%\) in 58\.9s/);
+  const science = await readFile(join(dir, 'science-context.md'), 'utf8');
+  assert.ok(science.includes(`${critic.seat} (${critic.harness}, ${critic.effort}) with ${critic.rubric}`));
+  assert.ok(science.includes(critic.evidence));
 });
 
 test('both twincast VMs read the same context and six-line prompt header, including without an operator prompt', async (t) => {

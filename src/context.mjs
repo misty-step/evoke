@@ -11,13 +11,27 @@ import { scrub, scrubValue } from './scrub.mjs';
 import { getVerdictStandings, getVerdictTasteVotes, listVerdictDecks } from './verdict.mjs';
 
 const anchors = ['slop.cc', 'overmind-c01', 'scry-polish-s06', 'upkeep-cc-u01'];
+export const DEFAULT_VISUAL_CRITIC_SEAT = 'claude-fable-5-2';
+
+export function calibratedCriticConfig() {
+  return {
+    seat: DEFAULT_VISUAL_CRITIC_SEAT,
+    harness: 'claude-code',
+    effort: 'default',
+    rubric: 'evoke context + ibelick/extract-taste structural craft rubric',
+    evidence: 'The 2026-12-06 Critic Calibration Meta-Eval covered 192 strictly leak-free held-out blind judgments across 16 Phaedrus Verdict decks. ' +
+      'Fable agreed with Phaedrus on 13 of 16 (81.2%) in 58.9s. ' +
+      'claude-opus-5-5 reached 68.8%, gemini-4-neon-high 68.8% in 169.6s, and gpt-6.2-astra 62.5%. Unanchored raw critics averaged 56.2%.',
+  };
+}
+
 const routing = {
-  'gemini-4-neon-high': 'Natural copy and synthesis',
-  'claude-fable-5-2': 'Hard combinatorial and clean-room engineering',
-  'gpt-6.2-astra': 'Hard combinatorial and clean-room engineering',
-  'claude-opus-5-5': 'Cold cross-family and pixel critique',
-  'gemini-4-carbon-high': 'Cold cross-family and pixel critique',
-  'gpt-6.2-sol': 'UI craft',
+  [DEFAULT_VISUAL_CRITIC_SEAT]: 'Default pixel and visual taste critic',
+  'claude-opus-5-5': 'Secondary cold cross-family code and architecture verifier',
+  'gemini-4-carbon-high': 'Secondary cold cross-family code and architecture verifier',
+  'gemini-4-neon-high': 'Natural copywriting and synthesis',
+  'gpt-6.2-astra': 'Combinatorial and clean-room engineering (medium/high)',
+  'gpt-6.2-sol': 'Fast UI construction (medium)',
 };
 const limits = { 'taste-context.md': 16_000, 'science-context.md': 12_000 };
 const unique = (values) => [...new Set(values.filter(Boolean))].sort();
@@ -174,7 +188,7 @@ export async function compileContext(cfg = loadConfig(), { top = 8, out, env = p
     ...votes.filter((v) => typeof v?.taste_note === 'string').map((v) =>
       `${[v.list, v.lens, v.duel, v.left, v.right, v.outcome].filter(Boolean).join(' / ')}: ${v.taste_note}`)]);
   const metadata = scrubValue({ sources: status, loved, hated, notes, references, owner, anchors, laws, routing,
-    statistics: statistics(runs, duels) }, cleaner(cfg)).value;
+    calibrated_critic: calibratedCriticConfig(), statistics: statistics(runs, duels) }, cleaner(cfg)).value;
   const section = (title, rows, max) => `\n## ${title}\n` + compact(rows.map((s) => '- ' + s).join('\n') + '\n', max);
   const candidates = (rows) => rows.map((r) => [
     `${r.deck}/${r.id} — ${r.title} (Elo ${r.elo}, ${r.wins}W/${r.losses}L, bothWeak ${r.bothWeak})`,
@@ -188,8 +202,13 @@ export async function compileContext(cfg = loadConfig(), { top = 8, out, env = p
     section('Owner vote and candidate notes', metadata.notes, 4900) +
     section('Aesthetic references', references ? [JSON.stringify(metadata.references)] : [], 2000) +
     section('Owner taste', owner ? [metadata.owner] : [], 2000);
+  const critic = metadata.calibrated_critic;
   const science = '# Science context\n' + section('6-Seat Frontier Routing Law',
     Object.entries(routing).map(([m, role]) => `${m}: ${role}`), 2000) +
+    section('Calibrated visual critic', [
+      `${critic.seat} (${critic.harness}, ${critic.effort}) with ${critic.rubric}`,
+      critic.evidence,
+    ], 2000) +
     section('Recent Record results', metadata.statistics.map((s) =>
       `${s.model}: ${s.passed}/${s.runs} runs passed, pass rate ${s.pass_rate ?? 'unknown'}, ${s.wins} duel wins`), 11000);
   const compiled = await bundle({ 'taste-context.md': compact(taste, limits['taste-context.md']),
