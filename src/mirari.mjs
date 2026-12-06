@@ -8,6 +8,7 @@ import { request } from './api.mjs';
 import { UsageError } from './errors.mjs';
 import { canonicalJson } from './rules.mjs';
 import { uploadBlob } from './run.mjs';
+import { scrub } from './scrub.mjs';
 
 const exec = promisify(execFile);
 const repoName = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
@@ -36,6 +37,22 @@ async function cleanHead(env) {
   const { stdout } = await exec('git', ['status', '--porcelain'], { env });
   if (stdout.trim()) throw new Error('proof and promotion require a clean checkout');
   return (await exec('git', ['rev-parse', 'HEAD'], { env })).stdout.trim();
+}
+
+// Walk the top-level MP4 boxes. Fast-start files place the H.264 metadata
+// before media data so the walkthrough can play while the download runs.
+function isFastStartMp4(bytes) {
+  if (bytes.toString('ascii', 4, 8) !== 'ftyp') return false;
+  let metadata = false;
+  for (let offset = 0; offset + 8 <= bytes.length;) {
+    const size = bytes.readUInt32BE(offset);
+    const type = bytes.toString('ascii', offset + 4, offset + 8);
+    if (size < 8 || offset + size > bytes.length) return false;
+    if (type === 'moov') metadata = bytes.subarray(offset + 8, offset + size).includes(Buffer.from('avcC'));
+    if (type === 'mdat') return metadata && size > 8;
+    offset += size;
+  }
+  return false;
 }
 
 export async function prove(cfg, args, env, io) {
@@ -83,7 +100,7 @@ export async function prove(cfg, args, env, io) {
   const dir = await mkdtemp(join(tmpdir(), 'evoke-proof-'));
   let verified = false;
   try {
-    const video = join(dir, 'walkthrough.webm');
+    const video = join(dir, 'walkthrough.mp4');
     const { stdout } = await exec(verifier, [
       '--repo', repo, '--commit', commit, '--video', video,
     ], { env: child, timeout: 900_000 });
@@ -92,16 +109,16 @@ export async function prove(cfg, args, env, io) {
       throw new Error('cold verifier did not attest a passing walkthrough for this commit and family');
     }
     const { size } = await stat(video);
-    if (size < 4 || size > 50 * 1024 * 1024) throw new Error('walkthrough video size is invalid');
+    if (size < 16 || size > 50 * 1024 * 1024) throw new Error('walkthrough video size is invalid');
     const bytes = await readFile(video);
-    if (bytes.readUInt32BE() !== 0x1a45dfa3) throw new Error('walkthrough must be a WebM video');
-    const artifact = await uploadBlob(cfg, { bytes, filename: 'walkthrough.webm', kind: 'video', runId: run_id });
+    if (!isFastStartMp4(bytes)) throw new Error('walkthrough must be an H.264 MP4 with fast start');
+    const artifact = await uploadBlob(cfg, { bytes, filename: 'walkthrough.mp4', kind: 'video', runId: run_id });
     if (!artifact.verified) throw new Error('walkthrough requires a hash-verified R2 acknowledgement');
 
     const bundle = {
       schema: 'mirari.proof/v2', repo, commit, run_id, builder_family, verifier_family,
       checks: { formal: 'pass', properties: 'pass', walkthrough: 'pass' },
-      walkthrough: { url: artifact.url, sha256: artifact.sha256, media_type: 'video/webm' },
+      walkthrough: { url: artifact.url, sha256: artifact.sha256, bytes: artifact.bytes, media_type: 'video/mp4' },
     };
     if (key) {
       bundle.signature = { algorithm: 'Ed25519',
@@ -138,9 +155,14 @@ export async function mirariGate(cfg, args, env, io) {
   if (!reason) {
     const verb = env.EVOKE_MIRARI_GATE_VERB || 'check';
     if (!['check', 'gate'].includes(verb)) throw new Error('EVOKE_MIRARI_GATE_VERB must be check or gate');
-    const result = await exec(env.EVOKE_MIRARI_BIN || 'mirari', [verb], { env: child, timeout: 120_000 });
+    try {
+      const result = await exec(env.EVOKE_MIRARI_BIN || 'mirari', [verb], { env: child, timeout: 120_000 });
+      io.err(scrub(result.stdout).text);
+    } catch (error) {
+      io.err(scrub([error.stdout, error.stderr].filter(Boolean).join('\n')).text);
+      throw new Error(error.code === 'ENOENT' ? 'Mirari executable was not found' : `mirari ${verb} failed`);
+    }
     if (await cleanHead(child) !== commit) throw new Error('checkout changed during mirari check');
-    io.err(result.stdout);
     if (!opts['--resolve-debt']) return 0;
   }
 

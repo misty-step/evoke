@@ -95,18 +95,17 @@ test('CLI gauntlet runs repo checks and writes an Ed25519-verifiable bundle with
   const commit = git(cwd, 'rev-parse', 'HEAD');
   const runner = join(tmpdir(), `evoke-verifier-${commit}-${process.pid}.mjs`);
   t.after(() => rm(runner, { force: true }));
-  const video = 'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAH6EU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggEeTbuMU6uEHFO7a1OsggHk7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjAuMTYuMTAwV0GNTGF2ZjYwLjE2LjEwMESJiECPQAAAAAAAFlSua8GuAQAAAAAAADjXgQFzxYjbg7cUVhGKNJyBACK1nIN1bmSIgQCGhVZfVlA5g4EBI+ODhB3NZQDgibCBILqBIJqBAhJUw2dAgHNzoGPAgGfImkWjh0VOQ09ERVJEh41MYXZmNjAuMTYuMTAwc3PaY8CLY8WI24O3FFYRijRnyKVFo4dFTkNPREVSRIeYTGF2YzYwLjMxLjEwMiBsaWJ2cHgtdnA5Z8ihRaOIRFVSQVRJT05Eh5MwMDowMDowMS4wMDAwMDAwMDAAH0O2dbvngQCjoYEAAICCSYNCAAHwAfYAOCQcGEoAADBgAAAQ3//9WRWAAKOTgQH0AIYAQJKcAFAAAAMgAABDQBxTu2uRu4+zgQC3iveBAfGCAaTwgQM=';
   await writeFile(runner, `#!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { copyFileSync } from 'node:fs';
 const [, , , repo, , commit, , video] = process.argv;
 assert.equal(repo, 'misty-step/evoke');
 assert.equal(process.env.EVOKE_VERIFIER_SK, undefined);
-writeFileSync(video, Buffer.from('${video}', 'base64'));
+copyFileSync(process.env.EVOKE_TEST_VIDEO, video);
 console.log(JSON.stringify({ commit, verifier_family: 'cold', passed: true }));
 `, { mode: 0o700 });
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-  Object.assign(env, { EVOKE_COLD_VERIFIER: runner, EVOKE_COLD_VERIFIER_FAMILY: 'cold',
+  Object.assign(env, { EVOKE_TEST_VIDEO: resolve('gallery/walkthrough.mp4'), EVOKE_COLD_VERIFIER: runner, EVOKE_COLD_VERIFIER_FAMILY: 'cold',
     EVOKE_VERIFIER_SK: privateKey.export({ type: 'pkcs8', format: 'pem' }) });
   const applied = await runCli(['rules', 'apply', '-f', 'fleet/intent-proof.yaml'], env);
   assert.equal(applied.code, 0, applied.stderr);
@@ -131,8 +130,10 @@ console.log(JSON.stringify({ commit, verifier_family: 'cold', passed: true }));
     Buffer.from(signature.value, 'base64')), false);
   const storedVideo = await fetch(unsigned.walkthrough.url, { headers: { authorization: `Bearer ${env.EVOKE_API_TOKEN}` } });
   assert.equal(storedVideo.status, 200);
-  assert.equal(createHash('sha256').update(Buffer.from(await storedVideo.arrayBuffer())).digest('hex'),
-    unsigned.walkthrough.sha256);
+  const bytes = Buffer.from(await storedVideo.arrayBuffer());
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), unsigned.walkthrough.sha256);
+  assert.equal(bytes.length, unsigned.walkthrough.bytes);
+  assert.equal(unsigned.walkthrough.media_type, 'video/mp4');
   const [run] = edge.env.DB.query('SELECT phase, verification_passed, verification_sha256 FROM run_lifecycle');
   assert.deepEqual(run, { phase: 'settled', verification_passed: 1, verification_sha256: unsigned.walkthrough.sha256 });
   assert.equal(unsigned.run_id, dispatch_id);
