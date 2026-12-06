@@ -22,14 +22,15 @@ Every recorded run takes the same five steps, which the site's hero stage plays 
 
 | Verb | What it does |
 | --- | --- |
-| `evoke run` | Execute from `owner/repo@ref` on a fresh Boat VM, recorded. The run is acknowledged by the Record before the VM is deleted. |
+| `evoke run` | Execute deterministic jobs and cold verification from `owner/repo@ref` on a fresh Boat VM, recorded. |
 | `evoke sql` | Query the Record read-only. The guard runs in the CLI and again at the edge. |
 | `evoke events` | Read the edge event bus from a cursor and acknowledge what you handled. |
 | `evoke rules` | Event → Rule → Run: apply a declarative `evoke.yaml`, list, add, and disable rules. Every change is a new append-only version. |
-| `evoke council` / `evoke twincast` | Fixed shapes: three blind Frontier seats plus a chair, or two blind arms that differ in exactly one factor. |
+| `evoke council` | Convene three blind Frontier seats and a chair. |
+| `evoke twincast` | Run agent builds as two blind arms that differ in exactly one factor. Use `--deck <slug>` to submit both to a Verdict deck. |
 
 ```sh
-evoke run acme/example@v1.0 --record --seat fable --skills tdd -- npm test
+evoke run acme/example@v1.0 --kind verify --record -- npm test
 evoke sql "SELECT run_id, seat, exit_code, evidence_status FROM runs WHERE repo = 'acme/example' LIMIT 3" --json
 evoke events --since 1 --type feedback.created --json
 evoke rules apply -f evoke.yaml

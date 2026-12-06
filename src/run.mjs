@@ -24,7 +24,8 @@ import { UsageError } from './errors.mjs';
 
 export const EVIDENCE = Object.freeze(['verified', 'unverified', 'failed', 'none']);
 export const ARTIFACT_KINDS = Object.freeze(['video', 'screenshot', 'log', 'blob']);
-export const RUN_KINDS = Object.freeze(['build', 'verify', 'deploy', 'scout', 'canary', 'ops']);
+export const RUN_KINDS = Object.freeze(['verify', 'deploy', 'scout', 'canary', 'ops']);
+export const TWINCAST_BUILD_COMMAND = 'evoke twincast --vary <model|reasoning|prompt|skill>';
 export const SETUP_FAILED_EXIT = 97;
 const MAX_TRANSCRIPT = 2 * 1024 * 1024;
 const MAX_OUTPUT_TEXT = 64 * 1024;
@@ -313,12 +314,12 @@ export function parseRunArgs(argv) {
   const dd = argv.indexOf('--');
   const flags = dd === -1 ? argv : argv.slice(0, dd);
   const cmd = dd === -1 ? [] : argv.slice(dd + 1);
-  const opts = { record: false, dryRun: false, json: false, ttl: null, depth: 1, skills: [], mcps: [], envKeys: [], profile: null, profilesFile: null, seat: null, spec: null, prompt: null, promptFile: null, stage: null, runKind: 'ops', soloReason: null, cmd };
+  const opts = { record: false, dryRun: false, json: false, ttl: null, depth: 1, skills: [], mcps: [], envKeys: [], profile: null, profilesFile: null, seat: null, spec: null, prompt: null, promptFile: null, stage: null, runKind: 'ops', cmd };
   for (let i = 0; i < flags.length; i += 1) {
     const a = flags[i];
-    const val = ({ allowEmpty = false } = {}) => {
+    const val = () => {
       const next = flags[i + 1];
-      if (next === undefined || (!allowEmpty && !next) || next.startsWith('--')) throw new Error(`${a} needs a value`);
+      if (!next || next.startsWith('--')) throw new Error(`${a} needs a value`);
       return flags[++i];
     };
     const names = () => val().split(',').map((s) => s.trim()).filter(Boolean);
@@ -330,7 +331,10 @@ export function parseRunArgs(argv) {
     else if (a === '--env') opts.envKeys.push(val());
     else if (a.startsWith('--env=')) throw new ProfileError('--env expects a variable NAME from the profile env_allowlist');
     else if (a === '--record') opts.record = true;
-    else if (a === '--kind') opts.runKind = val();
+    else if (a === '--kind') {
+      opts.runKind = val();
+      validateRunKind(opts);
+    }
     else if (a === '--governance') {
       const ids = [...new Set([...(opts.governanceIds ?? []), ...names()])];
       if (!ids.length || ids.length > 100 || ids.some(id => !/^[a-z0-9][a-z0-9_.-]{0,127}$/.test(id))) {
@@ -338,7 +342,6 @@ export function parseRunArgs(argv) {
       }
       opts.governanceIds = ids;
     }
-    else if (a === '--solo-reason') opts.soloReason = val({ allowEmpty: true });
     else if (a === '--prompt') opts.promptFile = val();
     else if (a === '--stage') opts.stage = val();
     else if (a === '--ttl') opts.ttl = Number(val());
@@ -358,17 +361,17 @@ export function parseRunArgs(argv) {
   if (cmd.length === 0) throw new Error('missing command: evoke run <owner/repo@ref> -- <cmd...>');
   if (opts.ttl !== null && (!Number.isInteger(opts.ttl) || opts.ttl < 60 || opts.ttl > 86_400)) throw new Error('--ttl must be an integer between 60 and 86400 seconds');
   if (opts.seat && !/^[A-Za-z0-9_.:-]{1,64}$/.test(opts.seat)) throw new Error('--seat must be 1-64 chars of [A-Za-z0-9_.:-]');
-  validateRunKind(opts);
   if (opts.promptFile !== null) opts.prompt = readPromptFile(opts.promptFile);
   if (opts.stage !== null) opts.stage = checkStageDir(opts.stage);
   return opts;
 }
 
-function validateRunKind({ runKind = 'ops', duelId, soloReason }) {
-  if (!RUN_KINDS.includes(runKind)) throw new UsageError(`--kind must be one of: ${RUN_KINDS.join(', ')}`);
-  if (runKind === 'build' && !duelId && !soloReason?.trim()) {
-    throw new UsageError('Solo build runs require --solo-reason "<why>" (prefer evoke twincast for builds to maintain Twincast Coverage %)');
+function validateRunKind({ runKind = 'ops', kind, duelId }) {
+  if (runKind === 'build') {
+    if (kind === 'duel_arm' && duelId) return;
+    throw new UsageError(`Agent builds must use ${TWINCAST_BUILD_COMMAND}.`);
   }
+  if (!RUN_KINDS.includes(runKind)) throw new UsageError(`--kind must be one of: ${RUN_KINDS.join(', ')}`);
 }
 
 function scopedScrubber(profile, env) {
@@ -492,7 +495,6 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
       ...(opts.governanceIds ? { governance_ids: opts.governanceIds } : {}),
       ...profileMeta,
       run_kind: opts.runKind ?? 'ops',
-      ...(opts.soloReason?.trim() ? { solo_reason: redact(opts.soloReason.trim()).text } : {}),
     },
   };
 

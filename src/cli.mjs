@@ -9,7 +9,7 @@ import { auditFoundations, parseFoundationsArgs } from './foundations.mjs';
 import { request } from './api.mjs';
 import { checkReadOnlySql } from './sqlguard.mjs';
 import { flushOutbox, listOutbox } from './outbox.mjs';
-import { executeRun, parsePutArgs, parseRunArgs, putFile } from './run.mjs';
+import { executeRun, parsePutArgs, parseRunArgs, putFile, RUN_KINDS, TWINCAST_BUILD_COMMAND } from './run.mjs';
 import { parseCouncilArgs, runCouncil } from './council.mjs';
 import { UsageError } from './errors.mjs';
 import {
@@ -35,14 +35,13 @@ const HELP = `evoke ${VERSION} - self-recording execution and a universal cloud 
 Usage:
   evoke run <owner/repo@ref> [--profile <name>] [--profiles-file <file>] [--skills <a,b>]
             [--mcp <a,b>] [--env <KEY>]... [--seat <name>] [--prompt <file>] [--stage <dir>]
-            [--kind <build|verify|deploy|scout|canary|ops>] [--solo-reason <why>] [--governance <id,...>]
+            [--kind <${RUN_KINDS.join('|')}>] [--governance <id,...>]
             [--cost-usd <n>] [--credits-used <n>] [--cost-source <s>] [--cost-detail <json>]
             [--record] [--ttl <sec>] [--depth <n>] [--dry-run] [--json] -- <cmd...>
       --mcp <a,b>      add named MCP servers to the selected profile
       --prompt <file>  upload <file> (scrubbed) to the VM as $EVOKE_PROMPT_FILE
       --stage <dir>    tar <dir> (max 32 MiB gzipped) and unpack it in the VM at $EVOKE_STAGE_DIR
       --kind <kind>    classify the run in the Record (default ops)
-      --solo-reason   required for a solo build
       --depth <n>     Git fetch depth (default 1, use 0 for full history)
   evoke profiles list [--profiles-file <file>] [--json]
   evoke profiles show <name> [--profiles-file <file>] [--json]
@@ -50,12 +49,13 @@ Usage:
   evoke sql "<SELECT ...>" [--json | --table]
   evoke events [--since <cursor>] [--type <type>] [--limit <n>] [--ack <id>] [--json]
   evoke council --question "..." [--chair fable|astra] [--dry-run] [--json]
-  evoke twincast --repo <owner/repo@ref> --hypothesis <text> --vary <skill|mcp|model|effort|prompt>
+  evoke twincast --repo <owner/repo@ref> --hypothesis <text> --vary <model|reasoning|prompt|skill|mcp>
                  --control <spec> --treatment <spec> [--judge <verdict:human|verdict:frontier|human|frontier>]
                  [--deck <slug> [--deck-title <title>]]
                  [--cost-usd <n>] [--credits-used <n>] [--cost-source <s>] [--cost-detail <json>]
                  [--profile <name>] [--ttl <sec>] [--record] [--dry-run] [--json] -- <cmd...>
       --a / --b        aliases for --control / --treatment
+      Builds run as pairs. The factor effort is an alias for reasoning.
 ${VERDICT_HELP}
 ${EVOLVE_HELP}
   evoke cost log --provider <p> --model <m> (--cost-usd <n> | --designs <n> for linen) [--credits-used <n>] [--generation-id <id>]
@@ -354,8 +354,13 @@ async function runVerdict(cfg, args, io) {
 export async function main(argv, { env = process.env, io = stdio } = {}) {
   const [verb, ...rest] = argv;
   const wantsJson = rest.includes('--json');
-  const cfg = loadConfig(env);
   try {
+    const separator = rest.indexOf('--');
+    const flags = separator < 0 ? rest : rest.slice(0, separator);
+    if (flags.some((arg) => arg === '--solo-reason' || arg.startsWith('--solo-reason='))) {
+      throw new UsageError(`--solo-reason was removed with build escape hatches. Agent builds must use ${TWINCAST_BUILD_COMMAND} (or evoke duel).`);
+    }
+    const cfg = loadConfig(env);
     switch (verb) {
       case undefined:
       case 'help':

@@ -14,7 +14,7 @@ Exact Git ref (resolved remotely, tags peeled) → disposable Boat VM → canoni
 
 ## Verbs
 
-- `evoke run <owner/repo@ref> [--seat <name>] [--skills <a,b>] [--record] [--ttl <sec>] [--depth <n>] [--dry-run] [--json] -- <cmd...>`: resolve the ref remotely (annotated tags peeled to a commit), run on a fresh VM, collect `$EVOKE_OUT` artifacts, POST the run record and wait for 200/201 before deleting the VM. Unacknowledged runs wait in `~/.local/state/evoke/outbox/`. Use `--depth 0` for full Git history. The default fetch depth is 1.
+- `evoke run <owner/repo@ref> [--kind verify|deploy|scout|canary|ops] [--record] [--ttl <sec>] [--depth <n>] [--dry-run] [--json] -- <cmd...>`: execute a deterministic job or cold verification on a fresh VM pinned to a resolved commit. With `--record`, collect `$EVOKE_OUT` artifacts. Unacknowledged records wait in `~/.local/state/evoke/outbox/`. Use `--depth 0` for full Git history. The default fetch depth is 1.
 - `evoke put <file> [--run <id>] [--kind video|screenshot|log|blob]`: content-addressed (SHA-256) upload to R2.
 - `evoke sql "<SELECT ...>" [--json | --table]`: read-only SQL over the Record. Only SELECT, WITH ... SELECT, and EXPLAIN QUERY PLAN SELECT are accepted, by the client and again by the server.
 - `evoke events [--since <cursor>] [--type <type>] [--limit <n>] [--ack <id>] [--json]`: cursor-paginated edge events (sources git, sentry, feedback, clock, plus service events such as mirari and verdict) and acknowledgements.
@@ -23,7 +23,7 @@ Exact Git ref (resolved remotely, tags peeled) → disposable Boat VM → canoni
 - `evoke rules add --id <id> --source <src> --event <type> [--repo <owner/repo>] --action-kind <run|council|twincast> [--target <repo@ref>] [--cmd <cmd>] [--preset <p>] [--filter <path=value>] [--json]`: append one rule version.
 - `evoke rules disable <rule_id> [--json]`: append a disabled version. History is never deleted.
 - `evoke council --question "..." [--chair fable|astra] [--dry-run] [--json]`: three blind Frontier seats (claude-fable-5-2, gpt-6.2-astra, gemini-4-carbon-high, all effort high) plus a Frontier chair. No flag can change a model or effort; `--model` exits 2.
-- `evoke twincast --repo <owner/repo@ref> --hypothesis <text> --vary <skill|mcp|model|effort|prompt> --control <spec> --treatment <spec> [--profile <name>] [--judge human|frontier] [--dry-run] [--json] -- <cmd...>`: two blind arms at one base_sha; exits 2 unless the arms differ in exactly one factor (diff_count == 1). Varying MCP servers requires a profile.
+- `evoke twincast --repo <owner/repo@ref> --hypothesis <text> --vary <model|reasoning|prompt|skill|mcp> --control <spec> --treatment <spec> [--profile <name>] [--judge human|frontier] [--deck <slug>] [--dry-run] [--json] -- <cmd...>`: required for agent builds. Runs two blind arms at one `base_sha` and exits 2 unless they differ in exactly one factor (`diff_count == 1`). Varying MCP servers requires a profile. `--deck` submits both arms to a Verdict deck. `evoke duel` is an alias.
 - `evoke sync <server|desktop> [--once] [--dir <path>]`: ship scrubbed `.jsonl` agent transcripts; byte-offset cursors advance only after the edge acknowledges.
 - `evoke cost log --provider <p> --model <m> --cost-usd <n>`: record or upsert a provider cost. `evoke cost summary [--days <n>] [--daily-cap <usd>] [--json]` summarizes spend. `evoke cost sync-juice [--daily-cap <usd>] [--json]` records TryJuice estimates.
 - `evoke foundations audit [--repos <owner/repo,...>] [--record] [--json]`: audit Misty Step repositories and optionally store the snapshot.
