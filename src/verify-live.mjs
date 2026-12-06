@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { UsageError } from './errors.mjs';
 import { scrub } from './scrub.mjs';
 import { postRunRecord, uploadBlob } from './run.mjs';
+import { OVERMIND_JOURNEY, isCockpitResponse, runOvermindCockpitJourney } from './overmind-journey.mjs';
 import { VERDICT_STAGE, verifyVerdictJourney } from './verdict-journey.mjs';
 import { EXIT, SURFACES, overallStatus } from './surfaces.mjs';
 
@@ -15,11 +16,12 @@ const ASSET_PATH = /\.(?:[cm]?js|css|map|woff2?|ttf|otf|eot|avif|gif|ico|jpe?g|p
 const API_PATH = /^\/api\//;
 const MEDIA_API_PATH = /^\/api\/media(?:\/|$)/;
 const VERDICT_JOURNEY = 'verdict-open-queue';
+const JOURNEYS = [VERDICT_JOURNEY, OVERMIND_JOURNEY];
 
 export const VERIFY_LIVE_HELP = `  evoke verify-live [--surface <id> [--url <url>] | --url <url> | --all]
                     [--journey <name>] [--expect-release <sha>]
                     [--auth cloudflare-access] [--mobile] [--out <dir>] [--record] [--json]
-      --journey <name>       Run the ${VERDICT_JOURNEY} journey on a single surface or URL.
+      --journey <name>       Run ${JOURNEYS.join(' or ')} on a single surface or URL.
       --surface <id> --url <url>  Use the registered checks and journey at an override URL.
                             Cross-origin overrides use public access unless --auth is set.`;
 
@@ -43,8 +45,8 @@ export function parseVerifyLiveArgs(args) {
   if (opts.all && (opts.surface || opts.url)) {
     throw new UsageError('--all cannot be combined with --surface or --url');
   }
-  if (opts.journey && opts.journey !== VERDICT_JOURNEY) {
-    throw new UsageError(`unknown journey "${opts.journey}"; available journey: ${VERDICT_JOURNEY}`);
+  if (opts.journey && !JOURNEYS.includes(opts.journey)) {
+    throw new UsageError(`unknown journey "${opts.journey}"; available journeys: ${JOURNEYS.join(', ')}`);
   }
   if (opts.journey && !opts.surface && !opts.url) throw new UsageError('--journey requires --surface or --url');
   if (opts.auth && opts.auth !== 'cloudflare-access') throw new UsageError('--auth must be cloudflare-access');
@@ -340,10 +342,17 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
     });
     const pending = watchNetwork(page, surface, headers, fail, clean);
     await installRouting(page, surface, headers, fail);
+    const origin = new URL(surface.url).origin;
+    let cockpit;
+    if (surface.journey === OVERMIND_JOURNEY) {
+      page.on('response', (response) => {
+        if (!cockpit && isCockpitResponse(response, origin)) cockpit = response;
+      });
+    }
     let response;
     try {
       response = await page.goto(surface.url, {
-        waitUntil: surface.journey === VERDICT_JOURNEY ? 'domcontentloaded' : 'load', timeout: TIMEOUT,
+        waitUntil: surface.journey ? 'domcontentloaded' : 'load', timeout: TIMEOUT,
       });
     } catch (error) {
       const netError = /net::[A-Z_]+/.exec(error.message)?.[0];
@@ -361,10 +370,18 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
       viewportWidth: viewport.width,
     });
     const reached = response?.status() === 200 && finalUrl !== 'about:blank' && !accessLogin(finalUrl);
-    const journeyPassed = reached && (surface.journey !== VERDICT_JOURNEY
-      || (new URL(finalUrl).origin === new URL(surface.url).origin
-        && await verifyVerdictJourney(page, surface.readySelector, pending, fail, () => mediaFailed)));
-    if (journeyPassed) {
+    let journeyPassed = reached;
+    if (reached && surface.journey) {
+      journeyPassed = new URL(finalUrl).origin === origin;
+      if (journeyPassed && surface.journey === VERDICT_JOURNEY) {
+        journeyPassed = await verifyVerdictJourney(page, surface.readySelector, pending, fail, () => mediaFailed);
+      }
+      if (journeyPassed && surface.journey === OVERMIND_JOURNEY) {
+        journeyPassed = await runOvermindCockpitJourney(page, { cockpitResponse: () => cockpit, fail });
+      }
+    }
+    // Overmind hides the feed landmark while the full-viewport Judge is open.
+    if (journeyPassed && surface.journey !== OVERMIND_JOURNEY) {
       const { found, height, hydrated, badImages, overflow } = surface.journey === VERDICT_JOURNEY
         ? await takeReading() : await settle(pending, takeReading);
       const landmark = `<${surface.readySelector}>`;
