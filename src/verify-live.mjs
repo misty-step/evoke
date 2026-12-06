@@ -266,7 +266,7 @@ function watchNetwork(page, surface, headers, add, clean) {
   return pending;
 }
 
-export async function installRouting(page, surface, headers, add) {
+export async function installRouting(page, surface, headers, add, isClosing = () => false) {
   await page.route('**/*', async (route) => {
     const request = route.request();
     const auth = scopedHeaders(surface, headers, request.url(), request.resourceType());
@@ -283,7 +283,8 @@ export async function installRouting(page, surface, headers, add) {
         maxRedirects: 0, maxRetries: 0, timeout: TIMEOUT - 1_000,
       });
       await route.fulfill({ response });
-    } catch {
+    } catch (err) {
+      if (isClosing() || page.isClosed() || /Target .* closed|already handled|aborted|disposed/i.test(err?.message)) return;
       add('access_transport', 'Authenticated request could not be completed', 'RUNNER_ERROR');
       await route.abort().catch(() => {});
     } finally {
@@ -311,8 +312,10 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
     ...(viewport.name === 'mobile' ? { isMobile: true, hasTouch: true } : {}),
     serviceWorkers: 'block',
   });
+  let closing = false;
+  let page;
   try {
-    const page = await context.newPage();
+    page = await context.newPage();
     page.setDefaultTimeout(TIMEOUT);
     let mediaFailed = false;
     const fail = (kind, message, status) => {
@@ -341,7 +344,7 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
       });
     });
     const pending = watchNetwork(page, surface, headers, fail, clean);
-    await installRouting(page, surface, headers, fail);
+    await installRouting(page, surface, headers, fail, () => closing);
     const origin = new URL(surface.url).origin;
     let cockpit;
     if (surface.journey === OVERMIND_JOURNEY) {
@@ -408,7 +411,14 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
     await page.screenshot({ path: join(out, filename), timeout: 5_000 });
     return filename;
   } finally {
-    await context.close();
+    closing = true;
+    try {
+      // Page routes are registered separately from context routes.
+      await page?.unrouteAll({ behavior: 'ignoreErrors' });
+      await context.unrouteAll({ behavior: 'ignoreErrors' });
+    } finally {
+      await context.close();
+    }
   }
 }
 

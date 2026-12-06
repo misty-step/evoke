@@ -91,6 +91,58 @@ test('authenticated routing sends Access headers only to scoped API media and al
   }
 });
 
+test('authenticated routing suppresses teardown failures and reports live transport failures', async (t) => {
+  const url = 'https://overmind.example/app';
+  const auth = { 'cf-access-client-id': CLIENT_ID, 'cf-access-client-secret': CLIENT_SECRET };
+  const surface = { url, auth: 'cloudflare-access', accessScopedPaths: ['/api/'] };
+  for (const [name, closing, closed, message, report] of [
+    ['teardown started', true, false, 'socket hang up', false],
+    ['page closed', false, true, 'socket hang up', false],
+    ['target closed', false, false, 'Target page, context or browser has been closed', false],
+    ['route already handled', false, false, 'Route is already handled', false],
+    ['navigation aborted', false, false, 'Navigation aborted', false],
+    ['response disposed', false, false, 'Response disposed', false],
+    ['live network failure', false, false, 'socket hang up', true],
+    ['live timeout', false, false, 'Timeout 9000ms exceeded', true],
+  ]) {
+    await t.test(name, async () => {
+      const started = Promise.withResolvers();
+      const fetch = Promise.withResolvers();
+      const findings = [];
+      let aborts = 0;
+      let handler;
+      let isClosing = false;
+      let isClosed = false;
+      const page = {
+        isClosed: () => isClosed,
+        route: async (_pattern, callback) => { handler = callback; },
+      };
+      await installRouting(page, surface, auth, (...finding) => findings.push(finding), () => isClosing);
+      const handling = handler({
+        request: () => ({
+          url: () => new URL('/api/cockpit/now?part=summary', url).href,
+          resourceType: () => 'fetch',
+          allHeaders: async () => ({}),
+        }),
+        fetch: () => {
+          started.resolve();
+          return fetch.promise;
+        },
+        abort: async () => { aborts++; },
+      });
+      await started.promise;
+      isClosing = closing;
+      isClosed = closed;
+      fetch.reject(new Error(`${message}: ${CLIENT_SECRET}`));
+      await handling;
+      assert.deepEqual(findings, report
+        ? [['access_transport', 'Authenticated request could not be completed', 'RUNNER_ERROR']]
+        : []);
+      assert.equal(aborts, Number(report));
+    });
+  }
+});
+
 test('landmark inspection ignores deferred off-screen lazy images and flags broken images', () => {
   const image = (src, loading, top, complete) => ({
     src, loading, complete, naturalWidth: 0,
