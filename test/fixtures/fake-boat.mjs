@@ -67,6 +67,10 @@ if (cmd === 'new') {
   await log(`exec ${id} --json ${argv[0]}`);
   const r = spawnSync(argv[0], argv.slice(1), { env, cwd: home(id), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   let stdout = r.stdout || '';
+  if (process.env.FAKE_BOAT_TRACK_PULL) {
+    const packed = /^__EVOKE_PULL__ (\/tmp\/\.evoke-pull-\d+) /m.exec(stdout);
+    if (packed) await log(`packed ${packed[1]}`);
+  }
   // Simulate Boat's output cap on chunk reads.
   const cap = Number(process.env.FAKE_BOAT_TRUNCATE_AT || 0);
   const stdoutTruncated = cap > 0 && argv[0] === 'cat' && stdout.length > cap;

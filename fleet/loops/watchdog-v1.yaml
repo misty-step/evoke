@@ -1,0 +1,8 @@
+id: watchdog
+version: 1
+source: clock
+event: clock.live_watchdog
+action:
+  kind: run
+  target: "{repo}@{ref}"
+  cmd: evoke watchdog run --surfaces all --record --json

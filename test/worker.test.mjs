@@ -22,7 +22,7 @@ test('worker imports the one canonical scrubber, SQL guard, and crypto helpers',
     'name = "evoke"', 'main = "src/index.mjs"', 'compatibility_date = "2026-11-01"', 'enabled = true',
     'binding = "DB"', 'database_name = "evoke-record"', 'database_id = "00000000-0000-0000-0000-000000000000"',
     'binding = "BLOBS"', 'bucket_name = "evoke-blobs"', 'directory = "../site"', 'binding = "ASSETS"',
-    'run_worker_first = true', 'crons = ["30 8 * * *", "0 */6 * * *", "*/15 * * * *"]',
+    'run_worker_first = true', 'crons = ["30 8 * * *", "0 */6 * * *", "*/15 * * * *", "15 9 * * MON"]',
     'routes = [{ pattern = "evoke.mistystep.io", custom_domain = true }]',
     'ENVIRONMENT = "production"', 'SERVICE = "evoke"', 'RELEASE = "dev"',
   ]) assert.ok(toml.includes(line), line);

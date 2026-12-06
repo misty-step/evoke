@@ -224,20 +224,21 @@ async function withFakeSandbox(fn, extraEnv = {}) {
   const home = join(root, id, 'home');
   mkdirSync(home, { recursive: true });
   const saved = {};
-  const env = { FAKE_BOAT_ROOT: root, ...extraEnv };
+  const env = { FAKE_BOAT_ROOT: root, FAKE_BOAT_TRACK_PULL: '1', ...extraEnv };
   for (const [k, v] of Object.entries(env)) { saved[k] = process.env[k]; process.env[k] = v; }
   try {
-    return await fn({ boat: createBoat({ boatBin: FAKE_BOAT }), id, home, root });
+    await fn({ boat: createBoat({ boatBin: FAKE_BOAT }), id, home, root });
+    const log = readFileSync(join(root, 'events.log'), 'utf8');
+    for (const [, path] of log.matchAll(/^packed (.+)$/gm)) {
+      assert.equal(existsSync(path), false, `remote temporary directory ${path} was removed`);
+    }
   } finally {
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-const pullDirs = () => readdirSync('/tmp').filter((f) => f.startsWith('.evoke-pull-'));
-
 test('copyFrom pulls a directory in chunks over boat exec --json, verifies it, and cleans up the VM', async () => {
-  const before = pullDirs();
   await withFakeSandbox(async ({ boat, id, home, root }) => {
     const src = join(home, 'out');
     mkdirSync(join(src, 'nested', 'deeper'), { recursive: true });
@@ -254,11 +255,9 @@ test('copyFrom pulls a directory in chunks over boat exec --json, verifies it, a
     assert.match(log, /--json rm$/m, 'VM temp dir removed');
     assert.doesNotMatch(log, /^scp /m, 'no SSH/scp');
   });
-  assert.deepEqual(pullDirs(), before, '/tmp/.evoke-pull-* cleaned up');
 });
 
 test('copyFrom: empty dir yields an empty local dir; missing dir and truncated chunks fail closed', async () => {
-  const before = pullDirs();
   await withFakeSandbox(async ({ boat, id, home, root }) => {
     mkdirSync(join(home, 'empty'));
     const dest = join(root, 'empty-local');
@@ -272,11 +271,9 @@ test('copyFrom: empty dir yields an empty local dir; missing dir and truncated c
     await assert.rejects(boat.copyFrom(id, join(home, 'out'), join(root, 'dest')), /truncated/);
     assert.match(readFileSync(join(root, 'events.log'), 'utf8'), /--json rm$/m, 'cleanup runs even on failure');
   }, { FAKE_BOAT_TRUNCATE_AT: '1000' });
-  assert.deepEqual(pullDirs(), before);
 });
 
 test('copyFrom: a local mkdirSync failure still removes the VM temp chunks', async () => {
-  const before = pullDirs();
   await withFakeSandbox(async ({ boat, id, home, root }) => {
     mkdirSync(join(home, 'out'));
     writeFileSync(join(home, 'out', 'data.bin'), randomBytes(PULL_CHUNK_BYTES));
@@ -287,7 +284,6 @@ test('copyFrom: a local mkdirSync failure still removes the VM temp chunks', asy
     assert.doesNotMatch(log, /--json cat$/m, 'failed before reading any chunk');
     assert.match(log, /--json rm$/m, 'VM temp dir removed even though the local mkdir failed');
   });
-  assert.deepEqual(pullDirs(), before, '/tmp/.evoke-pull-* cleaned up');
 });
 
 test('evoke run --dry-run --prompt lists the prompt upload in the boat new step', async () => {

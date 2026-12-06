@@ -1,0 +1,20 @@
+schema: evoke.fleet/v1
+repos:
+  - repo: misty-step/mirari
+    ref: master
+    loops: [quintessence-reaper-v1]
+  - repo: misty-step/evoke
+    ref: master
+    loops: [quintessence-reaper-v1]
+  - repo: misty-step/verdict
+    ref: master
+    loops: [quintessence-reaper-v1]
+  - repo: misty-step/overmind
+    ref: master
+    loops: [quintessence-reaper-v1]
+  - repo: misty-step/spellbook
+    ref: master
+    loops: [quintessence-reaper-v1]
+  - repo: misty-step/supercortex
+    ref: main
+    loops: [quintessence-reaper-v1]

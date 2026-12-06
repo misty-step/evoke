@@ -14,22 +14,25 @@
     "examples/",
     "scripts/install-desktop-sync.sh",
     "scripts/install-mac-sync.sh",
-    "scripts/install-watchdog-timer.sh"
+    "scripts/install-watchdog-timer.sh",
+    "fleet/"
   ],
   "engines": {
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test --test-reporter=spec 'test/*.test.mjs'",
+    "test": "npm run verify:formal && node --test --test-reporter=spec \"test/*.test.mjs\"",
     "dev": "cd worker && wrangler d1 migrations apply evoke-record --local && wrangler dev --local --test-scheduled",
     "deploy": "bash scripts/deploy.sh",
-    "smoke": "bash scripts/smoke-local.sh"
+    "smoke": "bash scripts/smoke-local.sh",
+    "verify:formal": "quint test --backend=typescript --seed=1 specs/run_lifecycle.qnt && quint run --backend=typescript --seed=1 --max-samples=150 --max-steps=30 --verbosity=1 --invariant=allInvariants specs/run_lifecycle.qnt"
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/misty-step/evoke.git"
   },
   "devDependencies": {
+    "@informalsystems/quint": "0.35.0",
     "wrangler": "^4.171.0"
   },
   "dependencies": {

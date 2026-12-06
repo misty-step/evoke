@@ -331,6 +331,13 @@ export function parseRunArgs(argv) {
     else if (a.startsWith('--env=')) throw new ProfileError('--env expects a variable NAME from the profile env_allowlist');
     else if (a === '--record') opts.record = true;
     else if (a === '--kind') opts.runKind = val();
+    else if (a === '--governance') {
+      const ids = [...new Set([...(opts.governanceIds ?? []), ...names()])];
+      if (!ids.length || ids.length > 100 || ids.some(id => !/^[a-z0-9][a-z0-9_.-]{0,127}$/.test(id))) {
+        throw new UsageError('--governance needs 1–100 comma-separated governance IDs');
+      }
+      opts.governanceIds = ids;
+    }
     else if (a === '--solo-reason') opts.soloReason = val({ allowEmpty: true });
     else if (a === '--prompt') opts.promptFile = val();
     else if (a === '--stage') opts.stage = val();
@@ -482,6 +489,7 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
       record: opts.record,
       ...(promptText ? { prompt_sha256: await sha256Hex(promptText) } : {}),
       ...(opts.meta || {}),
+      ...(opts.governanceIds ? { governance_ids: opts.governanceIds } : {}),
       ...profileMeta,
       run_kind: opts.runKind ?? 'ops',
       ...(opts.soloReason?.trim() ? { solo_reason: redact(opts.soloReason.trim()).text } : {}),

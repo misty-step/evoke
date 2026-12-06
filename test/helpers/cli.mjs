@@ -25,9 +25,9 @@ export function isolatedEnv(extra = {}) {
 }
 
 /** Run the CLI asynchronously (the test edge shares this event loop). */
-export function runCli(args, env) {
+export function runCli(args, env, cwd) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [BIN, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [BIN, ...args], { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d) => { stdout += d; });
