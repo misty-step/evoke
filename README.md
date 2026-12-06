@@ -215,7 +215,8 @@ Signed GitHub pushes continue to emit `git/push`. If a push lists added, modifie
 The dispatch runner checks out `payload.after` and supplies it as `EVOKE_EVENT_COMMIT` and the queue row's ID as `EVOKE_DISPATCH_ID`. Run on a trusted host with the repo's dev dependencies installed. Set `EVOKE_BUILDER_FAMILY`, `EVOKE_COLD_VERIFIER_FAMILY`, and `EVOKE_COLD_VERIFIER` in the runner configuration. The verifier executable receives `--repo OWNER/REPO --commit SHA --video PATH`, runs the end-user journey in its own verifier environment, records the desktop and phone journeys in a fast-start H.264 MP4 at PATH, and prints one JSON attestation containing `commit`, `verifier_family`, and `passed`. The trusted runner configuration assigns actual independent families to the build and verification tasks.
 
 ```sh
-evoke prove --repo misty-step/evoke --builder-family builder --verifier-family cold > proof.json
+proof_file="$(mktemp)"
+evoke prove --repo misty-step/evoke --builder-family builder --verifier-family cold > "$proof_file"
 evoke mirari-check --repo misty-step/evoke --stage merge --commit "$PR_HEAD_SHA"
 npm run deploy
 npm run deploy -- --break-glass "Restore service after the edge incident"
