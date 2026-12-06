@@ -105,7 +105,7 @@ copyFileSync(process.env.EVOKE_TEST_VIDEO, video);
 console.log(JSON.stringify({ commit, verifier_family: 'cold', passed: true }));
 `, { mode: 0o700 });
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-  Object.assign(env, { EVOKE_TEST_VIDEO: resolve('gallery/walkthrough.mp4'), EVOKE_COLD_VERIFIER: runner, EVOKE_COLD_VERIFIER_FAMILY: 'cold',
+  Object.assign(env, { EVOKE_TEST_VIDEO: resolve('site/media/walkthrough.mp4'), EVOKE_COLD_VERIFIER: runner, EVOKE_COLD_VERIFIER_FAMILY: 'cold',
     EVOKE_VERIFIER_SK: privateKey.export({ type: 'pkcs8', format: 'pem' }) });
   const applied = await runCli(['rules', 'apply', '-f', 'fleet/intent-proof.yaml'], env);
   assert.equal(applied.code, 0, applied.stderr);

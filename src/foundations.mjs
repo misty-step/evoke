@@ -95,7 +95,7 @@ const receiptPath = (foundation) => `.mirari/receipts/${foundation.unit}.json`;
 
 export function foundationsQuery(repos) {
   const blob = (key, path) => `${key}: object(expression: ${JSON.stringify(`HEAD:${path}`)}) { ... on Blob { text } }`;
-  const files = [blob('y', 'mirari.yaml'), blob('lock', '.mirari/packages.lock'), blob('gallery', 'gallery/manifest.json'),
+  const files = [blob('y', 'mirari.yaml'), blob('lock', '.mirari/packages.lock'),
     ...FOUNDATIONS.map((f, i) => blob(`f${i}`, receiptPath(f))),
     ...LLMS_PATHS.map((path, i) => blob(`llms${i}`, path)),
   ].join(' ');
@@ -129,7 +129,6 @@ function readProject(repo, node, source, now) {
     branch: clip(node?.head?.name, 80), status, cells,
     evidence: {
       mirari_yaml: hasYaml, foundations_vendored: adopted, packages_lock: typeof node?.lock?.text === 'string',
-      gallery_manifest: typeof node?.gallery?.text === 'string',
       llms_txt: LLMS_PATHS.filter((_, i) => typeof node?.[`llms${i}`]?.text === 'string'),
     },
   };
