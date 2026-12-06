@@ -46,7 +46,7 @@ function fixture(mode) {
           if (${mode === 'no-judge'}) return;
           document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(
             `<dialog class="judge"><div class="judge-stage">${layer('A')}${layer('B')}
-              ${mode === 'overflow' ? '<div style="width: 200vw"></div>' : ''}
+              ${mode === 'overflow' ? '<div style="width: 200vw; height: 10px"></div>' : ''}
             </div><div class="judge-switch">
               <button aria-label="A">A</button><button aria-label="B">B</button>
             </div></dialog>`
