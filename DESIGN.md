@@ -4,4 +4,4 @@ The single public screen explains the run workflow, lets visitors inspect exampl
 
 The site uses the Misty Step mark and self-hosted tokens in `site/tokens.css`. Instrument Serif is for headings, IBM Plex Sans for prose, and IBM Plex Mono for commands and data. Light, dark, and system settings share the same tokens. Motion follows `prefers-reduced-motion`.
 
-Review the site at 1440 × 900 and 390 × 844. Check for overflow and console failures with each theme and motion preference, then capture both viewports for `gallery/manifest.json`. Record walkthroughs in headed Chrome and export them as H.264 MP4 with fast start.
+Review the site at 1440 × 900 and 390 × 844 for overflow and console failures across themes and motion preferences. Record proof walkthroughs in headed Chrome as fast-start H.264 MP4 and store them by hash in the Record.

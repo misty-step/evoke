@@ -6,6 +6,8 @@ Self-recording execution, a universal cloud Record, an edge event bus with one `
 
 Site: <https://evoke.mistystep.io/> · Machine-readable: [`site/llms.txt`](site/llms.txt), [`site/index.md`](site/index.md)
 
+Read the product promises in [Evoke's intent](intent/overview.md) or render them with `mirari view`.
+
 ## Install
 
 Requires Node 22 or newer. The live checks also require Google Chrome. Wrangler is a dev dependency used to run and deploy the Worker.
@@ -85,7 +87,7 @@ The edge checks a `verified` claim too. If any referenced artifact is missing fr
 
 Use `evoke run` for deterministic jobs and cold verification. Set `--kind verify|deploy|scout|canary|ops` to classify a run in the Record as `meta.run_kind`. The default is `ops`. Agent builds require `evoke twincast --vary <model|reasoning|prompt|skill>`.
 
-The checkout fetches one commit of history by default. Use `evoke run misty-step/evoke@master --depth 0 -- mirari gallery check` when the job needs full history.
+The checkout fetches one commit of history by default. Use `evoke run misty-step/evoke@master --depth 0 -- git log -5` when the job needs full history.
 
 **Twincast Coverage %** is the percentage of recorded build runs with a `duel_id`. Each twincast contributes two build runs. The query includes historical runs and returns `NULL` when there are zero classified builds.
 
@@ -222,7 +224,7 @@ npm run deploy
 npm run deploy -- --break-glass "Restore service after the edge incident"
 ```
 
-`prove` requires a clean checkout and runs `npm run verify:formal` and the lifecycle replay tests before starting the cold walkthrough. It emits one `mirari.proof/v2` JSON document to stdout after the Record acknowledges the video and the run settles. The walkthrough URL reads the content-addressed R2 object through the Record using its bearer token. Set `EVOKE_VERIFIER_SK` to an Ed25519 PKCS#8 PEM for a base64 signature over the UTF-8 bytes of the key-sorted JSON document with the `signature` field omitted. The bundle is intended for `mirari prove --bundle -`. Consumer compatibility requires a Mirari release with that command.
+`evoke prove` requires a clean checkout and runs `npm run verify:formal` and the lifecycle replay tests before starting the cold walkthrough. It emits the Evoke `mirari.proof/v2` envelope to stdout after the Record acknowledges the video and the run settles. The walkthrough URL reads the content-addressed R2 object through the Record using its bearer token. Set `EVOKE_VERIFIER_SK` to an Ed25519 PKCS#8 PEM for a base64 signature over the UTF-8 bytes of the key-sorted JSON document with the `signature` field omitted. The upstream `mirari prove` command requires a `mirari.bundle/v1` input with its own walkthrough attestation and signature format.
 
 Run `mirari-check` as a required check for the exact merge commit being considered. Deploy calls the same helper before applying remote migrations or publishing. The helper invokes `mirari check` by default. For Mirari builds that expose the gate as `mirari gate`, set `EVOKE_MIRARI_GATE_VERB=gate`. An explicit break-glass action requires a durable `debt.opened` acknowledgement, names the repo, commit, stage and reason, and expires after 24 hours. A retry preserves the deadline. After the gate passes, close the debt with `evoke mirari-check --repo OWNER/REPO --stage deploy --resolve-debt ID`.
 
@@ -306,7 +308,7 @@ evoke foundations audit --record --json
 evoke foundations audit --repos misty-step/evoke,misty-step/overmind
 ```
 
-The audit uses `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token` to read repository HEADs in a single GitHub GraphQL request. Each cell has the same status, reason, and receipt link semantics as Overmind's Matrix. The snapshot also includes lockfile, gallery manifest, and `llms.txt` presence. Exit 0 means GitHub returned a usable audit. `FAIL`, `STALE`, and `UNWIRED` cells can be part of a successful audit.
+The audit uses `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token` to read repository HEADs in a single GitHub GraphQL request. Each cell has the same status, reason, and receipt link semantics as Overmind's Matrix. The snapshot also includes lockfile and `llms.txt` presence. Exit 0 means GitHub returned a usable audit. `FAIL`, `STALE`, and `UNWIRED` cells can be part of a successful audit.
 
 With `--record`, the audit writes a durable snapshot. Consumers with the Record bearer token can read `GET /v1/foundations/latest`. `examples/evoke.yaml` includes `foundations-compliance` for Misty Step pushes to `main` and `master` and `foundations-compliance-daily` for the Worker's 08:30 UTC clock event. Apply the rules and point the dispatch scheduler at a runner with `evoke` on `PATH`, GitHub credentials, and `EVOKE_API_TOKEN`.
 

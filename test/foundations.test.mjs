@@ -26,7 +26,7 @@ waivers:
   - intent_id: ${brand.unit}
     reason: Waived but invalid receipt
     review_by: 2099-12-01` },
-    lock: { text: '{}' }, gallery: { text: '{}' }, llms2: { text: '# Project' },
+    lock: { text: '{}' }, llms2: { text: '# Project' },
     f0: receipt('pass', 1, 'v2'), f1: receipt('fail', 1), f2: receipt('pass', 31), f4: receipt('pass', 1), f5: { text: '{' },
   };
   return { read, statuses: { [site.id]: 'PASS', [health.id]: 'FAIL', [gallery.id]: 'STALE', [cli.id]: 'WAIVED', [video.id]: 'FAIL', [brand.id]: 'FAIL', 'secret-hygiene': 'FAIL' } };
@@ -55,8 +55,8 @@ test('CLI audits all requested repos in one GraphQL call and records the Overmin
   assert.equal(calls.length, 1);
   assert.equal(calls[0].method, 'POST');
   assert.equal(calls[0].auth, 'Bearer graphql-fixture-token');
-  assert.equal((calls[0].query.match(/object\(expression:/g) || []).length, 3 * 14);
-  for (const path of ['mirari.yaml', '.mirari/packages.lock', 'gallery/manifest.json', 'llms.txt', 'public/llms.txt', 'site/llms.txt', 'docs/llms.txt', ...FOUNDATIONS.map((f) => `.mirari/receipts/${f.unit}.json`)]) {
+  assert.equal((calls[0].query.match(/object\(expression:/g) || []).length, 3 * 13);
+  for (const path of ['mirari.yaml', '.mirari/packages.lock', 'llms.txt', 'public/llms.txt', 'site/llms.txt', 'docs/llms.txt', ...FOUNDATIONS.map((f) => `.mirari/receipts/${f.unit}.json`)]) {
     assert.ok(calls[0].query.includes(`"HEAD:${path}"`), path);
   }
   const [adopted, missing, unwired] = audit.projects;
@@ -64,7 +64,7 @@ test('CLI audits all requested repos in one GraphQL call and records the Overmin
   assert.equal(adopted.cells['headless-agent-cli'].reason, 'CLI incoming · through 2099-12-01');
   assert.match(adopted.cells['video-walkthrough-proof'].reason, /Waiver expired/);
   assert.equal(adopted.cells['public-website'].url, `https://github.com/team/example/blob/${SHA}/.mirari/receipts/${FOUNDATIONS[0].unit}.json`);
-  assert.deepEqual(adopted.evidence, { mirari_yaml: true, foundations_vendored: true, packages_lock: true, gallery_manifest: true, llms_txt: ['site/llms.txt'] });
+  assert.deepEqual(adopted.evidence, { mirari_yaml: true, foundations_vendored: true, packages_lock: true, llms_txt: ['site/llms.txt'] });
   assert.deepEqual([adopted.status, missing.status, unwired.status], ['FAIL', 'UNWIRED', 'UNWIRED']);
   assert.deepEqual(audit.counts, { PASS: 1, FAIL: 4, WAIVED: 1, STALE: 1, UNWIRED: 14 });
   assert.equal((await call(edge.env, 'GET', '/v1/foundations/latest', { token: null })).status, 401);
