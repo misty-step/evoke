@@ -28,7 +28,7 @@ test('evolution promotes the latest generation by Elo and deterministically plan
   assert.equal(plan.mutations.length, 3);
   for (const { origin, generation, parent_id, brief } of plan.mutations) {
     assert.deepEqual({ origin, generation, parent_id }, { origin: 'mutation', generation: 3, parent_id: 'first' });
-    assert.match(brief, /Change only .+ head-to-head/);
+    assert.match(brief, /Change only .+ Advance only after it beats the surviving baselines head-to-head/);
   }
   assert.match(plan.mutations[0].brief, /visual hierarchy.*Clear navigation/);
   assert.match(plan.mutations[1].brief, /typography.*Memorable palette/);
@@ -36,6 +36,7 @@ test('evolution promotes the latest generation by Elo and deterministically plan
   assert.deepEqual(plan.wildcards.map(({ origin, generation, parent_id }) => ({ origin, generation, parent_id })),
     Array(2).fill({ origin: 'wildcard', generation: 3, parent_id: null }));
   assert.match(plan.wildcards[0].brief, /ImageGen.*different family.*orthogonal/);
+  assert.match(plan.wildcards[0].brief, /beats the surviving baselines head-to-head/);
   assert.notEqual(plan.wildcards[0].brief, plan.wildcards[1].brief);
 });
 

@@ -64,12 +64,12 @@ function compareElo(a, b) {
     || (a.id < b.id ? -1 : Number(a.id > b.id));
 }
 
-function mutationBrief(parent, reference, note, focus) {
+function mutationBrief(parent, reference, note, focus, judging) {
   const rankNote = Array.isArray(reference.notes)
     ? reference.notes.find((value) => typeof value === 'string' && value.trim())?.trim() : undefined;
   const evidence = rankNote ? `Use the Verdict notes for ${reference.id} to identify strengths to preserve (“${rankNote.slice(0, 240)}”).`
     : `Use the ranked work for ${reference.id} to identify a strength worth preserving.`;
-  return `Start from ${parent.id}. Change only ${focus} to address this owner note: “${note}”. ${evidence} Keep the remaining choices fixed and compare head-to-head with the surviving baselines.`;
+  return `Start from ${parent.id}. Change only ${focus} to address this owner note: “${note}”. ${evidence} Keep the remaining choices fixed. ${judging}`;
 }
 
 export function planEvolution(opts, standings) {
@@ -89,7 +89,9 @@ export function planEvolution(opts, standings) {
   const directions = WILDCARD_DIRECTIONS[kind];
   const focusAreas = MUTATION_FOCUS[kind];
   const available = [];
-  const wildcardTest = parent ? 'Judge it head-to-head against the surviving baselines using the owner’s feedback.'
+  const judging = champions.length ? 'Advance only after it beats the surviving baselines head-to-head.'
+    : 'Use the owner’s feedback as a judging criterion.';
+  const wildcardTest = champions.length ? `${judging} Use the owner’s feedback when judging.`
     : 'Use the owner’s feedback as a judging criterion.';
 
   return {
@@ -104,7 +106,7 @@ export function planEvolution(opts, standings) {
       const match = available.findIndex((focus) => note.toLowerCase().includes(focus));
       const [focus] = available.splice(Math.max(0, match), 1);
       return { origin: 'mutation', generation, parent_id: parent.id,
-        brief: mutationBrief(parent, references[index % references.length], note, focus) };
+        brief: mutationBrief(parent, references[index % references.length], note, focus, judging) };
     }) : [],
     wildcards: Array.from({ length: opts.wildcards }, (_, index) => ({
       origin: 'wildcard', generation, parent_id: null,

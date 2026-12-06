@@ -275,7 +275,7 @@ evoke verdict add-candidate --deck mirari-landing --title 'Editorial study' \
   --desktop https://assets.example/a/02/desktop.png --generation 2 --parent-id candidate-01 --origin mutation
 ```
 
-`evoke evolve` uses pooled Elo from the deck's default Verdict lens. It treats candidates without generation metadata as Gen 1, then plans two survivors, three single-variable mutations, and two wildcard explorations by default. Survivors stay in the deck as head-to-head baselines. `--survivors`, `--mutations`, and `--wildcards` accept zero. `--generation` sets the target and uses the latest earlier generation as the source. When there are no eligible parents, the plan contains only wildcard briefs.
+`evoke evolve` uses pooled Elo from the deck's default Verdict lens. It treats candidates without generation metadata as Gen 1, then plans two survivors, three single-variable mutations, and two wildcard explorations by default. Survivors stay in the deck as head-to-head baselines for the next generation to beat. `--survivors`, `--mutations`, and `--wildcards` accept zero. `--generation` sets the target and uses the latest earlier generation as the source. When there are no eligible parents, the plan contains only wildcard briefs.
 
 Planning reads Verdict. `--apply` also records `evoke.evolution.planned` in Evoke using `EVOKE_API_TOKEN`. Reapplying an identical plan produces one event. `--dry-run` takes precedence over `--apply`.
 
