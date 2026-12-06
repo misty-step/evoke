@@ -54,6 +54,10 @@ function completedEvent(duelId) {
 async function mockVerdict(t, reply) {
   const requests = [];
   const server = createServer(async (req, res) => {
+    if (req.method === 'GET' && ['/api/decks', '/api/export/taste.json'].includes(req.url)) {
+      res.end(JSON.stringify(req.url === '/api/decks' ? { decks: [] } : { votes: [] }));
+      return;
+    }
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -168,7 +172,7 @@ const experiments = [
   { factor: 'effort', alias: 'reasoning', control: 'low', treatment: 'high', expected: ['low', 'high'],
     command: 'echo "$EVOKE_EFFORT"', output: ['low', 'high'] },
   { factor: 'prompt', alias: 'prompt_style', control: 'structured-spec', treatment: 'high-bitrate-dump',
-    expected: ['structured-spec', 'high-bitrate-dump'], command: 'cat "$EVOKE_PROMPT_FILE"',
+    expected: ['structured-spec', 'high-bitrate-dump'], command: 'tail -n1 "$EVOKE_PROMPT_FILE"',
     output: ['structured-spec', 'high-bitrate-dump'] },
 ];
 
@@ -349,7 +353,7 @@ test('a Verdict outage queues registration independently of the Record and retri
 test('a failed arm still produces a completed experiment with both run records', async (t) => {
   const env = setup(t);
   const r = await runCli([...TWINCAST, '--vary', 'prompt', '--control', 'pass', '--treatment', 'fail',
-    '--', 'if [[ $(cat "$EVOKE_PROMPT_FILE") == fail ]]; then exit 7; fi'], env);
+    '--', 'if [[ $(tail -n1 "$EVOKE_PROMPT_FILE") == fail ]]; then exit 7; fi'], env);
   assert.equal(r.code, 1, r.stderr);
   assert.deepEqual(r.json.arms.map((arm) => [arm.exit_code, arm.recorded]), [[0, true], [7, true]]);
   assert.equal(runRows(r.json.duel_id).length, 2);

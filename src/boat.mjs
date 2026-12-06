@@ -129,6 +129,17 @@ async function pullDir({ bin, base, id, remotePath, localPath }) {
   }
 }
 
+// Stage these documents as individual text files, including on scoped VMs.
+export function contextUploads(files) {
+  return ['taste-context.md', 'science-context.md'].map((name) => {
+    const content = files[name];
+    if (typeof content !== 'string' || content.includes('\0') || !content.isWellFormed()) {
+      throw new Error(`Invalid UTF-8 context document: ${name}`);
+    }
+    return { name, remote: `.evoke/${name}`, content, placeholder: `<${name}>` };
+  });
+}
+
 export function createBoat(cfg) {
   const bin = cfg.boatBin || 'boat';
   const base = ['--no-update'];

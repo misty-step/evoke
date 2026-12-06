@@ -3,6 +3,9 @@ import { runReaper } from './reaper.mjs';
 import { mirariGate, prove } from './mirari.mjs';
 // evoke CLI dispatcher. bin/evoke.mjs is a two-line shim around main().
 
+import { parseArgs } from 'node:util';
+import { resolve } from 'node:path';
+import { compileContext, checkHtmlAgainstContext } from './context.mjs';
 import { loadConfig } from './config.mjs';
 import { parseCostArgs, runCost } from './cost.mjs';
 import { auditFoundations, parseFoundationsArgs } from './foundations.mjs';
@@ -33,9 +36,10 @@ export const VERSION = '0.1.0';
 const HELP = `evoke ${VERSION} - self-recording execution and a universal cloud Record
 
 Usage:
+  evoke context [--top <k>] [--out <dir>] [--check <html-file>] [--domain <domain>] [--json]
   evoke run <owner/repo@ref> [--profile <name>] [--profiles-file <file>] [--skills <a,b>]
             [--mcp <a,b>] [--env <KEY>]... [--seat <name>] [--prompt <file>] [--stage <dir>]
-            [--kind <${RUN_KINDS.join('|')}>] [--governance <id,...>]
+            [--with-context | --context-dir <dir>] [--kind <${RUN_KINDS.join('|')}>] [--governance <id,...>]
             [--cost-usd <n>] [--credits-used <n>] [--cost-source <s>] [--cost-detail <json>]
             [--record] [--ttl <sec>] [--depth <n>] [--dry-run] [--json] -- <cmd...>
       --mcp <a,b>      add named MCP servers to the selected profile
@@ -51,7 +55,7 @@ Usage:
   evoke council --question "..." [--chair fable|astra] [--dry-run] [--json]
   evoke twincast --repo <owner/repo@ref> --hypothesis <text> --vary <model|reasoning|prompt|skill|mcp>
                  --control <spec> --treatment <spec> [--judge <verdict:human|verdict:frontier|human|frontier>]
-                 [--deck <slug> [--deck-title <title>]]
+                 [--deck <slug> [--deck-title <title>]] [--no-context]
                  [--cost-usd <n>] [--credits-used <n>] [--cost-source <s>] [--cost-detail <json>]
                  [--profile <name>] [--ttl <sec>] [--record] [--dry-run] [--json] -- <cmd...>
       --a / --b        aliases for --control / --treatment
@@ -372,6 +376,18 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
       case 'version':
         io.out(`${VERSION}\n`);
         return 0;
+      case 'context': {
+        const { values } = parseArgs({ args: rest, options: {
+          top: { type: 'string', default: '8' }, out: { type: 'string' }, check: { type: 'string' },
+          domain: { type: 'string' }, json: { type: 'boolean' },
+        } });
+        const context = await compileContext(cfg, { top: Number(values.top), out: values.out, env });
+        const check = values.check && checkHtmlAgainstContext(readFileSync(values.check, 'utf8'), { domain: values.domain });
+        if (values.json) emitJson(io, { context_digest: context.context_digest, ...context.metadata, ...check });
+        else if (check) io.out((check.ok ? 'PASS' : check.violations.join('\n')) + '\n');
+        else io.out(Object.values(context.files).join('\n') + context.context_digest + '\n');
+        return check && !check.ok ? 1 : 0;
+      }
       case 'run': {
         const opts = parseRunArgs(rest);
         const { exitCode, record, ack } = await executeRun(cfg, opts, io, env);
@@ -520,4 +536,8 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
     else io.err(`evoke: ${err.message}\n`);
     return code;
   }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  process.exitCode = await main(process.argv.slice(2));
 }
