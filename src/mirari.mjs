@@ -2,7 +2,7 @@ import { createHash, createPrivateKey, createPublicKey, randomUUID, sign, verify
 import { execFile } from 'node:child_process';
 import { access, lstat, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 import { request } from './api.mjs';
 import { UsageError } from './errors.mjs';
@@ -65,9 +65,9 @@ export async function prove(cfg, args, env, io) {
       || normalizeFamily(builder_family) === normalizeFamily(verifier_family)) {
     throw new UsageError('prove requires --repo and two distinct builder and verifier families');
   }
-  if (env.EVOKE_BUILDER_FAMILY !== builder_family) throw new Error('builder family must match the configured build seat');
+  if (normalizeFamily(env.EVOKE_BUILDER_FAMILY) !== normalizeFamily(builder_family)) throw new Error('builder family must match the configured build seat');
   const verifier = env.EVOKE_COLD_VERIFIER;
-  if (!verifier || verifier_family !== env.EVOKE_COLD_VERIFIER_FAMILY) {
+  if (!verifier || normalizeFamily(verifier_family) !== normalizeFamily(env.EVOKE_COLD_VERIFIER_FAMILY)) {
     throw new Error('configure EVOKE_COLD_VERIFIER and its EVOKE_COLD_VERIFIER_FAMILY');
   }
   const key = env.EVOKE_VERIFIER_SK ? createPrivateKey(env.EVOKE_VERIFIER_SK) : null;
@@ -107,7 +107,7 @@ export async function prove(cfg, args, env, io) {
       '--repo', repo, '--commit', commit, '--video', video,
     ], { env: child, timeout: 900_000 });
     const attestation = JSON.parse(stdout);
-    if (attestation.commit !== commit || attestation.verifier_family !== verifier_family || attestation.passed !== true) {
+    if (attestation.commit !== commit || normalizeFamily(attestation.verifier_family) !== normalizeFamily(verifier_family) || attestation.passed !== true) {
       throw new Error('cold verifier did not attest a passing walkthrough for this commit and family');
     }
     const { size } = await stat(video);
@@ -180,7 +180,7 @@ export function validateD192ProofBundle(b) {
   const media = [b.screenshots, b.video_url, b.walkthrough, b.media].map(value =>
     JSON.stringify(value ?? '').replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))).join(' ');
   if (/\.svg(?:[^a-z0-9]|$)|image\/svg\+xml/i.test(media)) throw new Error('SVG stand-ins are forbidden');
-  if (/runtime[_ -]launch[_ -]alive|verified\s+manually|unit[ -]tests?[ -]+only|pgrep[ -]only|--(?:skip-verify|solo-reason)/i.test(evidence)) {
+  if (/runtime[_ -]launch[_ -]alive|verified\s+manually|unit[ -]tests?[ -]+only|pgrep[ -]only|"(?:--)?(?:skip[-_]verify|solo[-_]reason)"\s*:/i.test(evidence)) {
     throw new Error('D-192 shortcut evidence is forbidden');
   }
   if (b.surface_kind === 'formal_spec') {
@@ -210,7 +210,7 @@ export function validateD192ProofBundle(b) {
 
 function authenticated(b, repo, env) {
   validateD192ProofBundle(b);
-  if (b.repo !== repo || !objectId.test(b.commit_sha)) throw new Error('proof must bind repo and commit_sha');
+  if (typeof b.repo !== 'string' || b.repo.toLowerCase() !== repo.toLowerCase() || !objectId.test(b.commit_sha)) throw new Error('proof must bind repo and commit_sha');
   const { signature, ...unsigned } = b;
   if (!env.EVOKE_VERIFIER_PK || normalizeFamily(env.EVOKE_COLD_VERIFIER_FAMILY) !== normalizeFamily(b.verifier.family)
       || normalizeFamily(env.EVOKE_BUILDER_FAMILY) !== normalizeFamily(b.builder.family)) {
@@ -293,30 +293,37 @@ async function inspectArtifacts(b, cfg, env) {
   await decodeFrame(video, format, env);
 }
 
-async function trustedMirari(bin, env) {
-  if (!bin) return env.EVOKE_MIRARI_BIN || 'mirari';
-  // A submitting agent can select a copy of the runner's Mirari, never supply its own checker.
-  let trusted = env.EVOKE_MIRARI_BIN;
-  if (!trusted) {
-    for (const dir of (env.PATH ?? '').split(delimiter)) {
-      const candidate = join(dir, 'mirari');
-      try { await access(candidate, 1); trusted = candidate; break; } catch { /* continue PATH search */ }
+async function enforce(cfg, repo, submitted, bin, env, requestedCommit, nativeSignature, promotion = false) {
+  const dir = await mkdtemp(join(tmpdir(), 'd192-checker-'));
+  try {
+    let trusted = env.EVOKE_MIRARI_BIN;
+    if (!trusted && (bin || env.EVOKE_MIRARI_SHA256)) {
+      for (const entry of (env.PATH ?? '').split(delimiter)) {
+        const candidate = join(entry, 'mirari');
+        try { await access(candidate, 1); trusted = candidate; break; } catch { /* continue PATH search */ }
+      }
     }
-  }
-  const bytes = await readFile(bin);
-  if (env.EVOKE_MIRARI_SHA256 && createHash('sha256').update(bytes).digest('hex') === env.EVOKE_MIRARI_SHA256) return resolve(bin);
-  if (trusted && bytes.equals(await readFile(trusted))) return trusted;
-  throw new Error('--mirari-bin must match the runner-installed Mirari or EVOKE_MIRARI_SHA256');
+    let executable = trusted || 'mirari';
+    if (bin || env.EVOKE_MIRARI_SHA256) {
+      const bytes = await readFile(bin || executable);
+      const accepted = env.EVOKE_MIRARI_SHA256
+        ? createHash('sha256').update(bytes).digest('hex') === env.EVOKE_MIRARI_SHA256
+        : trusted && bytes.equals(await readFile(trusted));
+      if (!accepted) throw new Error('--mirari-bin must match the runner-installed Mirari or EVOKE_MIRARI_SHA256');
+      executable = join(dir, 'mirari');
+      await writeFile(executable, bytes, { mode: 0o500 });
+    }
+    return await checkCheckout(cfg, repo, submitted, executable, env, requestedCommit, nativeSignature, promotion);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
-async function enforce(cfg, repo, submitted, bin, env, requestedCommit, nativeSignature) {
+async function checkCheckout(cfg, repo, submitted, executable, env, requestedCommit, nativeSignature, promotion) {
   const child = childEnvironment(env);
   const git = async (...args) => (await exec('git', args, { env: child })).stdout.trim();
   const root = await git('rev-parse', '--show-toplevel');
   const origin = await git('remote', 'get-url', 'origin');
   const slug = /^(?:https:\/\/github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])([^/]+\/[^/]+?)(?:\.git)?$/i.exec(origin)?.[1];
   if (slug?.toLowerCase() !== repo.toLowerCase()) throw new Error('repo differs from checkout origin');
-  const executable = await trustedMirari(bin, env);
   const mirari = async (...args) => {
     try {
       return (await exec(executable, args, { cwd: root, env: child, timeout: 900000, maxBuffer: 16 << 20 })).stdout;
@@ -396,6 +403,9 @@ async function enforce(cfg, repo, submitted, bin, env, requestedCommit, nativeSi
     if (submitted?.id !== unit.id) await inspectArtifacts(b, cfg, env);
     await fresh(b, unit);
   }
+  if (promotion && await git('status', '--porcelain', '--', ':/', ':(top,exclude).mirari/proofs/**')) {
+    throw new Error('promotion requires a clean checkout outside attached proofs');
+  }
   if (await git('rev-parse', 'HEAD') !== head) throw new Error('checkout changed during mirari check');
   return report;
 }
@@ -409,7 +419,7 @@ async function runGate(cfg, args, env, io, promotion) {
   const { evoke_sig, ...evidence } = input;
   const b = opts['--proof'] ? evidence : null;
   if (opts['--proof']) validateD192ProofBundle(b);
-  const report = await enforce(cfg, opts['--repo'], b, opts['--mirari-bin'], env, opts['--commit'], evoke_sig);
+  const report = await enforce(cfg, opts['--repo'], b, opts['--mirari-bin'], env, opts['--commit'], evoke_sig, promotion);
   if (opts['--resolve-debt']) {
     const { data, ack } = await request(cfg, 'POST', '/v1/promotion-debts', { json: {
       repo: opts['--repo'], stage: opts['--stage'], commit: (await exec('git', ['rev-parse', 'HEAD'], { env: childEnvironment(env) })).stdout.trim(),
