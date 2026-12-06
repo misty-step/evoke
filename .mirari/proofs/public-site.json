@@ -1,0 +1,52 @@
+{
+  "schema": "mirari.proof/v2",
+  "intent": "public-site",
+  "intent_sha256": "329f636fac3f94dea904402786bc2484d6e4d4b6ce3a5431d5ab0f246b8fa210",
+  "ground_tree": "3ae9d377f1f4571d6839f274b54cc43d3104aff2",
+  "builder": {
+    "harness": "claude-code",
+    "family": "anthropic",
+    "model": "claude-fable-5-2",
+    "run_id": "evoke-pr25-6352711"
+  },
+  "verifier": {
+    "harness": "codex",
+    "family": "openai",
+    "model": "gpt-6.2-astra",
+    "run_id": "mirari-proof-evoke-20261206225347"
+  },
+  "verdict": "PASS",
+  "served_sha": "63527115f715da8dcf7d6c1bcd685ad715bb5259",
+  "walkthrough": {
+    "surface_kind": "web_ui",
+    "evidence": {
+      "target_host": "live_url",
+      "screenshots": [
+        "https://artifacts.mistystep.io/a/evoke-mirari-proof-2026-12-06/v/fb145ac2-e660-4b33-b6ac-33cbd3df46f8/web-desktop.png",
+        "https://artifacts.mistystep.io/a/evoke-mirari-proof-2026-12-06/v/fb145ac2-e660-4b33-b6ac-33cbd3df46f8/web-mobile.png"
+      ],
+      "e2e_log": "At both viewports the demo advanced beyond 1.5 seconds, horizontal overflow was 0px, and no console errors or page exceptions occurred. The three documentation and health requests returned 200. The live homepage and linked site assets matched master byte for byte. /healthz reported release dev.",
+      "console_errors": 0,
+      "svg_standin_checked": true,
+      "shortcuts_detected": []
+    },
+    "surface": "https://evoke.mistystep.io/",
+    "steps": [
+      "Open the public homepage in headed Chrome 151 at 1440×900. Click Simulate, inspect the architecture section and play the embedded walkthrough.",
+      "Visit /index.md, /llms.txt and /healthz.",
+      "Open the homepage at 390×844, click Simulate, scroll to the architecture and play the demo."
+    ],
+    "video_url": "https://artifacts.mistystep.io/a/evoke-mirari-proof-2026-12-06/v/fb145ac2-e660-4b33-b6ac-33cbd3df46f8/web-walkthrough.mp4",
+    "video_sha256": "fc4974a45e68f91e769e36c6733f4bde60725a57afa3d362b24b9804a9d762d0",
+    "attestation": "I used the production homepage in headed Chrome at both requested viewport sizes and recorded the interactions."
+  },
+  "checks": [
+    {
+      "kind": "test",
+      "cmd": "node --test test/worker.test.mjs",
+      "exit_code": 0,
+      "duration_ms": 321
+    }
+  ],
+  "proved_at": "2026-12-06T22:57:22Z"
+}

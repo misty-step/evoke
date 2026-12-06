@@ -1,0 +1,53 @@
+{
+  "schema": "mirari.proof/v2",
+  "intent": "standing-loops",
+  "intent_sha256": "cc95635ba9458349cf0277e6af28b08732d8e9583116517df6e7a02318e6ffda",
+  "ground_tree": "cd9f078855209a6f65f4187232a7ffab6aff1ca3",
+  "builder": {
+    "harness": "claude-code",
+    "family": "anthropic",
+    "model": "claude-fable-5-2",
+    "run_id": "evoke-pr25-6352711"
+  },
+  "verifier": {
+    "harness": "codex",
+    "family": "openai",
+    "model": "gpt-6.2-astra",
+    "run_id": "mirari-proof-evoke-20261206225347"
+  },
+  "verdict": "PASS",
+  "served_sha": "63527115f715da8dcf7d6c1bcd685ad715bb5259",
+  "walkthrough": {
+    "surface_kind": "cli",
+    "evidence": {
+      "target_host": "linux",
+      "screenshots": [
+        "https://artifacts.mistystep.io/a/evoke-mirari-proof-2026-12-06/v/fb145ac2-e660-4b33-b6ac-33cbd3df46f8/cli-terminal.png"
+      ],
+      "e2e_log": "All five invocations exited 0 in a Linux PTY. The CLI listed three profiles and 58 Verdict decks. The Record query returned 439 runs. The cost summary returned the 30-day window and provider breakdown.",
+      "console_errors": null,
+      "svg_standin_checked": false,
+      "shortcuts_detected": []
+    },
+    "surface": "cli:evoke",
+    "steps": [
+      "node bin/evoke.mjs --help",
+      "node bin/evoke.mjs profiles list --json",
+      "node bin/evoke.mjs verdict decks --json",
+      "node bin/evoke.mjs sql \"SELECT count(*) AS n FROM runs\" --json",
+      "node bin/evoke.mjs cost summary --json"
+    ],
+    "video_url": "https://artifacts.mistystep.io/a/evoke-mirari-proof-2026-12-06/v/fb145ac2-e660-4b33-b6ac-33cbd3df46f8/cli-walkthrough.mp4",
+    "video_sha256": "934718f8e6e1f1db5e9b6cb8db65b1d0ed2f509ba31621928a85c2de73b70c8f",
+    "attestation": "I ran the checked-out Evoke CLI against the configured live services and captured its terminal output. The six CLI units share this five-command surface walkthrough."
+  },
+  "checks": [
+    {
+      "kind": "test",
+      "cmd": "node --test test/rules.test.mjs test/foundations.test.mjs test/mirari-fleet.test.mjs",
+      "exit_code": 0,
+      "duration_ms": 9868
+    }
+  ],
+  "proved_at": "2026-12-06T23:00:20Z"
+}
