@@ -135,7 +135,7 @@ async function initiativeServer(t) {
     const body = raw ? JSON.parse(raw) : undefined;
     calls.push({ method: req.method, path: req.url, body, headers: req.headers });
     const data = req.method === 'GET' ? { decks }
-      : req.url === '/api/lists' ? { list: body, lens: {}, href: '/app/judge/landing/default', rank_href: '/app/rank/landing' }
+      : ['/api/lists', '/api/decks'].includes(req.url) ? { list: body, lens: {}, href: '/app/judge/landing/default', rank_href: '/app/rank/landing' }
         : { items: body.candidates, count: body.candidates.length };
     res.writeHead(req.method === 'GET' || body?.id ? 200 : 201, { 'content-type': 'application/json' });
     res.end(JSON.stringify(data));
@@ -179,6 +179,26 @@ test('Verdict CLI creates a named initiative and lists rankings and duels', asyn
     assert.equal(headers['cf-access-client-secret'], 'verdict-secret');
     assert.equal(headers.authorization, undefined);
   }
+});
+
+test('Verdict deck-create sends explicit cadence and rejects invalid values before posting', async (t) => {
+  const { calls, cli } = await initiativeServer(t);
+  const args = ['deck-create', '--title', 'Editorial landing', '--json', '--cadence'];
+  for (const cadence of ['forever', 'finite']) {
+    const created = await cli([...args, cadence]);
+    assert.equal(created.code, 0, created.stdout + created.stderr);
+    assert.equal(created.json.list.cadence, cadence);
+  }
+  for (const cadence of ['infinite', 'Forever', '']) {
+    const invalid = await cli([...args, cadence]);
+    assert.equal(invalid.code, 2, invalid.stdout + invalid.stderr);
+    assert.match(invalid.json.error, /--cadence must be finite or forever/);
+  }
+  assert.equal((await cli(args)).code, 2);
+  assert.deepEqual(calls.map(({ method, path, body }) => [method, path, body.cadence]), [
+    ['POST', '/api/decks', 'forever'], ['POST', '/api/decks', 'finite'],
+  ]);
+  assert.match((await cli(['--help'])).stdout, /--cadence finite\|forever/);
 });
 
 test('Verdict CLI sends rich visual candidates and repeated adds to the same deck', async (t) => {

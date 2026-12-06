@@ -278,13 +278,17 @@ export function deckSlug(id) {
   return id;
 }
 
-export function initiativeDeck({ id, title, question = 'Which is better?', description, kind = 'visual', blind = true }) {
+export function initiativeDeck({ id, title, question = 'Which is better?', description, kind = 'visual', blind = true, cadence }) {
   title = title?.trim();
   if (!title || (title.match(/[\p{L}\p{N}]/gu) ?? []).length < 4 || /^build\s+comparison$/i.test(title)) {
     throw new UsageError('Deck title needs at least four alphanumeric characters and must name the initiative (avoid "Build comparison")');
   }
   if (!['visual', 'text'].includes(kind)) throw new UsageError('--kind must be visual or text');
-  return { ...(id !== undefined && { id: deckSlug(id) }), title, question, description, kind, blind };
+  if (cadence !== undefined && !['finite', 'forever'].includes(cadence)) {
+    throw new UsageError('--cadence must be finite or forever');
+  }
+  return { ...(id !== undefined && { id: deckSlug(id) }), title, question, description, kind, blind,
+    ...(cadence !== undefined && { cadence }) };
 }
 
 function checkFields(value, fields) {
@@ -342,7 +346,9 @@ export async function listVerdictDecks(cfg) {
 }
 
 export async function createVerdictDeck(cfg, options) {
-  const { ack, data } = await initiativeRequest(cfg, 'POST', '/api/lists', initiativeDeck(options));
+  const payload = initiativeDeck(options);
+  const path = payload.cadence === undefined ? '/api/lists' : '/api/decks';
+  const { ack, data } = await initiativeRequest(cfg, 'POST', path, payload);
   if (!ack || !data?.list || typeof data.href !== 'string') throw new ApiError('Verdict did not acknowledge the deck');
   return data;
 }
@@ -399,7 +405,7 @@ export function twincastCandidates(summary, results) {
 
 export const VERDICT_HELP = `  evoke verdict decks [--json]
   evoke verdict deck-create --title <title> [--id <slug>] [--question <q>] [--description <d>]
-                            [--kind visual|text] [--open] [--json]
+                            [--kind visual|text] [--cadence finite|forever] [--open] [--json]
   evoke verdict add-candidate --deck <slug> [--id <cid>] [--title <t>] [--body <b>]
                               [--desktop <url>] [--desktop-dark <url>] [--mobile <url>]
                               [--video <url>] [--preview <url>] [--image <url>]...
@@ -412,7 +418,7 @@ export function parseVerdictArgs(argv) {
   let fields;
   switch (sub) {
     case 'decks': fields = []; break;
-    case 'deck-create': fields = ['id', 'title', 'question', 'description', 'kind']; break;
+    case 'deck-create': fields = ['id', 'title', 'question', 'description', 'kind', 'cadence']; break;
     case 'add-candidate':
       fields = ['deck', 'file', 'id', 'title', 'body', 'desktop', 'desktop-dark', 'mobile', 'video', 'preview',
         'label', 'engine', 'model', 'cost-usd', 'run-id', 'artifact-url'];
