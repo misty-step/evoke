@@ -1,3 +1,4 @@
+import { compileContext } from './context.mjs';
 import { parseRunCost, RUN_COST_FLAGS } from './cost.mjs';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
@@ -154,7 +155,8 @@ export function parseTwincastArgs(argv) {
     const arg = flags[i];
     const eq = arg.indexOf('=');
     const flag = eq === -1 ? arg : arg.slice(0, eq);
-    if (eq === -1 && ['--dry-run', '--json', '--record'].includes(flag)) {
+    if (eq === -1 && ['--dry-run', '--json', '--record', '--no-context'].includes(flag)) {
+      if (flag === '--no-context') opts.noContext = true;
       if (flag === '--dry-run') opts.dryRun = true;
       if (flag === '--json') opts.json = true;
       if (flag === '--record') opts.record = true;
@@ -301,7 +303,9 @@ export async function runTwincast(cfg, opts, io, env = process.env) {
     resolveError = scrub(err.message).text;
   }
 
+  const context = opts.noContext ? null : await compileContext(cfg, { env });
   const summary = {
+    context_digest: context?.context_digest ?? null,
     duel_id: duelId, repo: opts.repo, base_sha: resolved?.base_sha ?? null, resolved_ref: resolved?.resolved_ref ?? null,
     hypothesis: scrub(opts.hypothesis).text, vary: opts.vary, varied_factor: opts.variedFactor,
     ...(opts.deck && { deck: opts.deck }),
@@ -340,7 +344,7 @@ export async function runTwincast(cfg, opts, io, env = process.env) {
   const arms = ROLES.map((role, i) => ({
     role, label: opts.legacy ? labels[i] : role,
     run: {
-      spec: opts.repo, resolved, cmd: opts.commands[role], seat: opts[role].model,
+      spec: opts.repo, resolved, context, cmd: opts.commands[role], seat: opts[role].model,
       model: opts[role].model, effort: opts[role].effort, skills: opts[role].skill, mcps: opts[role].mcp, prompt: opts[role].prompt,
       profile: opts.profile, profilesFile: opts.profilesFile, envKeys: opts.envKeys, cost: opts.cost,
       record: Boolean(opts.deck) || opts.record || opts.legacy, verdictMedia: Boolean(opts.deck), ttl: opts.ttl, duelId, kind: 'duel_arm', runKind: 'build', flushPending: false,

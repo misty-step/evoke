@@ -1,3 +1,4 @@
+import { compileContext, contextPreamble, readContextDir } from './context.mjs';
 // `evoke run` and `evoke put`: self-recording execution on an ephemeral Boat VM.
 //
 // Contract:
@@ -18,7 +19,7 @@ import { sha256Hex, newId } from './hash.mjs';
 import { request } from './api.mjs';
 import { enqueue, flushOutbox } from './outbox.mjs';
 import { parseRepoSpec, repoUrl, resolveRemoteRef } from './git.mjs';
-import { createBoat, runProcess, PULL_CHUNK_BYTES } from './boat.mjs';
+import { contextUploads, createBoat, runProcess, PULL_CHUNK_BYTES } from './boat.mjs';
 import { ProfileError, resolveRunProfile } from './profiles.mjs';
 import { UsageError } from './errors.mjs';
 
@@ -93,7 +94,7 @@ export async function hashSkills(names, skillsDir, optional = []) {
   return [...out.values()];
 }
 
-export function buildRunScript({ runId, repo, url, baseSha, ref, seat, model, effort, command, record, outDir, duelId, prompt, stage, profile, depth = 1 }) {
+export function buildRunScript({ runId, repo, url, baseSha, ref, seat, model, effort, command, record, outDir, duelId, prompt, context, stage, profile, depth = 1 }) {
   const env = {
     EVOKE_RUN_ID: runId,
     EVOKE_REPO: repo,
@@ -105,6 +106,11 @@ export function buildRunScript({ runId, repo, url, baseSha, ref, seat, model, ef
     EVOKE_DUEL_ID: duelId || '',
     EVOKE_SKILLS_DIR: '$HOME/.evoke/skills',
   };
+  if (context) {
+    env.EVOKE_TASTE_CONTEXT = '$HOME/.evoke/taste-context.md';
+    env.EVOKE_SCIENCE_CONTEXT = '$HOME/.evoke/science-context.md';
+    env.EVOKE_CONTEXT_DIGEST = context.context_digest;
+  }
   if (prompt) env.EVOKE_PROMPT_FILE = '$HOME/.evoke/prompt.md';
   if (stage) env.EVOKE_STAGE_DIR = '$HOME/.evoke/stage';
   if (profile) {
@@ -112,7 +118,7 @@ export function buildRunScript({ runId, repo, url, baseSha, ref, seat, model, ef
     env.EVOKE_MCP_FILE = '$HOME/.evoke/mcp.json';
   }
   if (record) env.EVOKE_OUT = outDir;
-  const homeRelative = new Set(['EVOKE_SKILLS_DIR', 'EVOKE_PROMPT_FILE', 'EVOKE_STAGE_DIR', 'EVOKE_PROFILE_FILE', 'EVOKE_MCP_FILE']);
+  const homeRelative = new Set(['EVOKE_TASTE_CONTEXT', 'EVOKE_SCIENCE_CONTEXT', 'EVOKE_SKILLS_DIR', 'EVOKE_PROMPT_FILE', 'EVOKE_STAGE_DIR', 'EVOKE_PROFILE_FILE', 'EVOKE_MCP_FILE']);
   const exports = Object.entries(env)
     .map(([k, v]) => (homeRelative.has(k) ? `export ${k}="${v}"` : `export ${k}=${shellQuote(v)}`))
     .join('\n');
@@ -342,6 +348,8 @@ export function parseRunArgs(argv) {
       }
       opts.governanceIds = ids;
     }
+    else if (a === '--with-context') opts.withContext = true;
+    else if (a === '--context-dir') opts.contextDir = val();
     else if (a === '--prompt') opts.promptFile = val();
     else if (a === '--stage') opts.stage = val();
     else if (a === '--ttl') opts.ttl = Number(val());
@@ -453,11 +461,14 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
   const recordedCommand = redact(profile ? commandString(opts.cmd.map((arg) => redact(arg).text)) : command).text;
   const outDir = `/tmp/evoke-out/${runId}`;
   const boat = createBoat(cfg);
-  const scriptArgs = { runId, repo, url: resolved.url, baseSha: resolved.base_sha || '<unresolved>', ref: resolved.ref, seat: opts.seat, model: opts.model, effort: opts.effort, command, record: opts.record, outDir, duelId: opts.duelId, prompt: Boolean(opts.prompt), stage: Boolean(opts.stage), profile: Boolean(profile), depth: opts.depth };
+  const context = opts.context ?? (opts.contextDir ? await readContextDir(opts.contextDir, cfg)
+    : opts.withContext ? await compileContext(cfg, { env }) : null);
+  const scriptArgs = { context, runId, repo, url: resolved.url, baseSha: resolved.base_sha || '<unresolved>', ref: resolved.ref, seat: opts.seat, model: opts.model, effort: opts.effort, command, record: opts.record, outDir, duelId: opts.duelId, prompt: Boolean(context || opts.prompt), stage: Boolean(opts.stage), profile: Boolean(profile), depth: opts.depth };
   const script = buildRunScript(scriptArgs);
-  const promptText = opts.prompt ? redact(opts.prompt).text : null;
+  const promptText = (context ? contextPreamble(context) : '') + (opts.prompt ? redact(opts.prompt).text : '');
   const runCommand = 'bash "$HOME/.evoke/run.sh"';
   const uploads = [{ name: 'run.sh', remote: '.evoke/run.sh', content: script, placeholder: '<script>', mode: 0o700 }];
+  if (context) uploads.push(...contextUploads(context.files));
   if (opts.stage) uploads.push({ name: 'stage.tar.gz', remote: '.evoke/stage.tar.gz', placeholder: '<stage.tar.gz>' });
   if (promptText) uploads.push({ name: 'prompt.md', remote: '.evoke/prompt.md', content: promptText, placeholder: '<prompt>' });
   if (profile) {
@@ -473,6 +484,7 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
 
   const baseRecord = {
     ...scrubValue(opts.cost, redact).value,
+    context_digest: context?.context_digest ?? null,
     run_id: runId,
     kind: opts.kind || 'run',
     repo,
@@ -492,6 +504,7 @@ export async function executeRun(cfg, opts, io = { out: (s) => process.stdout.wr
       record: opts.record,
       ...(promptText ? { prompt_sha256: await sha256Hex(promptText) } : {}),
       ...(opts.meta || {}),
+      ...(context && { context_digest: context.context_digest }),
       ...(opts.governanceIds ? { governance_ids: opts.governanceIds } : {}),
       ...profileMeta,
       run_kind: opts.runKind ?? 'ops',

@@ -382,9 +382,15 @@ export async function listVerdictDecks(cfg) {
   return data;
 }
 
-export async function getVerdictStandings(cfg, slug) {
+export async function getVerdictTasteVotes(cfg) {
+  const { data } = await initiativeRequest(cfg, 'GET', '/api/export/taste.json');
+  if (!Array.isArray(data?.votes)) throw new ApiError('Verdict returned invalid taste votes');
+  return data.votes;
+}
+
+export async function getVerdictStandings(cfg, slug, lens) {
   const list = deckSlug(slug);
-  const { data: deck } = await initiativeRequest(cfg, 'GET', `/api/decks/${list}`);
+  const deck = lens ? { kind: 'ranking', list, lens } : (await initiativeRequest(cfg, 'GET', `/api/decks/${list}`)).data;
   if (deck?.kind !== 'ranking' || deck.list !== list || typeof deck.lens !== 'string' || !deck.lens) {
     throw new ApiError('Verdict returned an invalid ranking deck');
   }

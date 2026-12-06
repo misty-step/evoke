@@ -143,6 +143,7 @@ async function postRun(request, env) {
   let evidence = body.evidence_status ?? 'none';
   if (!EVIDENCE.has(evidence)) throw new HttpError(400, `evidence_status must be one of ${[...EVIDENCE].join(', ')}`);
   const meta = body.meta && typeof body.meta === 'object' ? { ...body.meta } : {};
+  const contextDigest = optStr(body.context_digest ?? meta.context_digest, 128);
   const artifactUrls = Array.isArray(body.artifact_urls) ? body.artifact_urls.map(String).slice(0, 500) : [];
 
   // "verified" is a claim the Record checks: every artifact must exist here.
@@ -162,8 +163,8 @@ async function postRun(request, env) {
   const res = await env.DB.prepare(
     `INSERT OR IGNORE INTO runs (run_id, kind, repo, ref, base_sha, head_sha, command, seat, skill_hashes_json, exit_code,
        evidence_status, wall_ms, artifact_urls_json, transcript_key, host, duel_id, group_id, output_text, meta_json, redactions, created_at,
-       cost_usd, credits_used, cost_source, cost_detail_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       cost_usd, credits_used, cost_source, cost_detail_json, context_digest)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(
     body.run_id,
     optStr(body.kind, 32) || 'run',
@@ -190,14 +191,15 @@ async function postRun(request, env) {
     numeric(body.credits_used, 'credits_used'),
     boundedText(body.cost_source, 'cost_source', 200),
     objectJson(body.cost_detail, 'cost_detail'),
+    contextDigest,
   ).run();
   const inserted = (res.meta?.changes ?? 0) > 0;
   if (!inserted) {
     // Runs are immutable: a retry is acknowledged, the stored record wins.
-    const stored = await env.DB.prepare('SELECT evidence_status FROM runs WHERE run_id = ?').bind(body.run_id).first();
-    return json({ ok: true, run_id: body.run_id, ack: true, duplicate: true, evidence_status: stored?.evidence_status ?? null }, 200);
+    const stored = await env.DB.prepare('SELECT evidence_status, context_digest FROM runs WHERE run_id = ?').bind(body.run_id).first();
+    return json({ ok: true, run_id: body.run_id, ack: true, duplicate: true, context_digest: stored?.context_digest ?? null, evidence_status: stored?.evidence_status ?? null }, 200);
   }
-  return json({ ok: true, run_id: body.run_id, ack: true, duplicate: false, evidence_status: evidence, redactions }, 201);
+  return json({ ok: true, run_id: body.run_id, ack: true, duplicate: false, context_digest: contextDigest, evidence_status: evidence, redactions }, 201);
 }
 
 async function listRuns(url, env) {
