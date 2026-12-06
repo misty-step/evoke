@@ -15,6 +15,7 @@ import { UsageError } from './errors.mjs';
 import {
   addVerdictCandidates, candidatesFromFlags, createVerdictDeck, listVerdictDecks, parseVerdictArgs, VERDICT_HELP,
 } from './verdict.mjs';
+import { EVOLVE_HELP, evolve, formatEvolution, parseEvolveArgs } from './evolve.mjs';
 import { parseTwincastArgs, runTwincast } from './duel.mjs';
 import { parseSyncArgs, runSync } from './sync.mjs';
 import { importExitCode, parseImportArgs, runImport } from './import.mjs';
@@ -56,6 +57,7 @@ Usage:
                  [--profile <name>] [--ttl <sec>] [--record] [--dry-run] [--json] -- <cmd...>
       --a / --b        aliases for --control / --treatment
 ${VERDICT_HELP}
+${EVOLVE_HELP}
   evoke cost log --provider <p> --model <m> (--cost-usd <n> | --designs <n> for linen) [--credits-used <n>] [--generation-id <id>]
                  [--repo <r>] [--run-id <id>] [--prompt-tokens <n>] [--completion-tokens <n>] [--images <n>] [--estimated] [--json]
   evoke cost summary [--days <30>] [--daily-cap <10>] [--json]
@@ -427,6 +429,17 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
       }
       case 'verdict':
         return await runVerdict(cfg, rest, io);
+      case 'evolve': {
+        if (rest.length === 1 && ['--help', '-h'].includes(rest[0])) {
+          io.out(`${EVOLVE_HELP}\n`);
+          return 0;
+        }
+        const opts = parseEvolveArgs(rest);
+        const { plan, recordId } = await evolve(cfg, opts);
+        if (opts.json) emitJson(io, plan);
+        else io.out(formatEvolution(plan, recordId));
+        return 0;
+      }
       case 'twincast':
       case 'duel': {
         const opts = parseTwincastArgs(rest);

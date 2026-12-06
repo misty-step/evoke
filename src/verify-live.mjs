@@ -11,7 +11,11 @@ import { EXIT, SURFACES, overallStatus } from './surfaces.mjs';
 
 const TIMEOUT = 15_000;
 const VIEWPORTS = [{ name: 'desktop', width: 1440, height: 900 }, { name: 'mobile', width: 390, height: 844 }];
-const ACCESS_KEYS = ['CF_ACCESS_CLIENT_ID', 'CF_ACCESS_CLIENT_SECRET', 'ARTIFACTS_ACCESS_CLIENT_ID', 'ARTIFACTS_ACCESS_CLIENT_SECRET'];
+const DEFAULT_ACCESS = ['CF_ACCESS', 'ARTIFACTS_ACCESS'];
+const UPKEEP_ACCESS = ['UPKEEP_ACCESS', 'OVERMIND_ACCESS'];
+const ACCESS_SUFFIXES = ['CLIENT_ID', 'CLIENT_SECRET'];
+// Chrome reports favicon requests as `other`.
+const ACCESS_ASSET_TYPES = ['script', 'stylesheet', 'font', 'image', 'other'];
 const ASSET_PATH = /\.(?:[cm]?js|css|map|woff2?|ttf|otf|eot|avif|gif|ico|jpe?g|png|svg|webp|webm|mp4)(?:\/|$)/i;
 const API_PATH = /^\/api\//;
 const MEDIA_API_PATH = /^\/api\/media(?:\/|$)/;
@@ -90,17 +94,22 @@ export function parseVerifyLiveArgs(args) {
   return opts;
 }
 
-function credentials(env) {
-  for (const [idKey, secretKey] of [ACCESS_KEYS.slice(0, 2), ACCESS_KEYS.slice(2)]) {
-    if (env[idKey] && env[secretKey]) {
-      return { 'cf-access-client-id': env[idKey], 'cf-access-client-secret': env[secretKey] };
+function credentials(surface, env) {
+  if (surface.auth !== 'cloudflare-access') return null;
+  const prefixes = surface.id === 'upkeep-app' ? UPKEEP_ACCESS : DEFAULT_ACCESS;
+  for (const prefix of prefixes) {
+    const [id, secret] = ACCESS_SUFFIXES.map((suffix) => env[`${prefix}_${suffix}`]);
+    if (id && secret) {
+      return { 'cf-access-client-id': id, 'cf-access-client-secret': secret };
     }
   }
   return null;
 }
 
 function redactor(env, cfg) {
-  const secrets = [...ACCESS_KEYS.map((key) => env[key]), cfg.token].filter(Boolean);
+  const access = [...DEFAULT_ACCESS, ...UPKEEP_ACCESS]
+    .flatMap((prefix) => ACCESS_SUFFIXES.map((suffix) => env[`${prefix}_${suffix}`]));
+  const secrets = [...access, cfg.token].filter(Boolean);
   return (value) => {
     let text = String(value);
     for (const secret of secrets) {
@@ -132,10 +141,11 @@ function scopedHeaders(surface, headers, url, resourceType) {
   if (!headers || surface.auth !== 'cloudflare-access') return undefined;
   const { pathname, origin } = new URL(url);
   if (origin !== new URL(surface.url).origin) return undefined;
+  if (ACCESS_ASSET_TYPES.includes(resourceType) && surface.accessScopedAssets?.includes(pathname)) return headers;
   const isApi = pathname.startsWith('/api/');
   const isApiMedia = isApi && ['image', 'media'].includes(resourceType);
   if (!isApiMedia && ASSET_PATH.test(pathname)) return undefined;
-  if (resourceType !== 'document' && !isApiMedia && !(isApi && ['xhr', 'fetch'].includes(resourceType))) return undefined;
+  if (!['document', 'probe'].includes(resourceType) && !isApiMedia && !(isApi && ['xhr', 'fetch'].includes(resourceType))) return undefined;
   return surface.accessScopedPaths.some((path) => path === pathname || (path !== '/' && path.endsWith('/') && pathname.startsWith(path)))
     ? headers : undefined;
 }
@@ -146,7 +156,7 @@ function authDenied(status, requestedToken) {
 
 async function probeEndpoint(surface, check, headers, add) {
   const url = new URL(check.path, surface.url);
-  const auth = scopedHeaders(surface, headers, url.href, 'fetch');
+  const auth = scopedHeaders(surface, headers, url.href, 'probe');
   try {
     const response = await fetch(url, { headers: auth, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT) });
     const target = response.headers.get('location');
@@ -173,27 +183,33 @@ function endpointError(error, path, kind, add) {
   add(kind, `${path} could not be reached (${code})`, 'RUNNER_ERROR');
 }
 
-export function inspectLandmark({ selector, minText, minChildren, viewportWidth }) {
+export function inspectLandmark({ selector, minText, minChildren, viewportWidth, allowNavigationLandmark }) {
   const visible = (el) => {
     if (!el?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
     const rect = el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
   };
-  const chrome = 'nav, [role="navigation"], [hidden], [aria-hidden="true"], script, style, template';
+  const navigation = 'nav, [role="navigation"]';
+  const chrome = '[hidden], [aria-hidden="true"], script, style, template';
   const landmark = document.querySelector(selector);
+  const nav = allowNavigationLandmark ? landmark?.closest(navigation) : null;
+  const content = (element) => {
+    const containingNav = element.closest(navigation);
+    return !element.closest(chrome) && (!containingNav || containingNav === nav) && visible(element);
+  };
   let text = '';
   let children = 0;
   if (landmark && visible(landmark)) {
     const walker = document.createTreeWalker(landmark, NodeFilter.SHOW_TEXT);
     while (walker.nextNode() && text.length < minText) {
       const node = walker.currentNode;
-      if (!node.textContent.trim() || node.parentElement.closest(chrome) || !visible(node.parentElement)) continue;
+      if (!node.textContent.trim() || !content(node.parentElement)) continue;
       const range = document.createRange();
       range.selectNodeContents(node);
       if (range.getBoundingClientRect().width) text += node.textContent.trim();
     }
     children = [...landmark.querySelectorAll('img, svg, video, canvas, iframe, input, textarea, select, progress, meter')]
-      .filter((element) => !element.closest(chrome) && visible(element)).length;
+      .filter(content).length;
   }
   return {
     height: landmark?.getBoundingClientRect().height ?? 0,
@@ -242,7 +258,8 @@ function watchNetwork(page, surface, headers, add, clean) {
     const denied = authDenied(response.status(), scopedHeaders(surface, headers, request.url(), request.resourceType()));
     if (journeyMedia && response.status() >= 400) {
       add('journey-media', `HTTP ${response.status()} ${diagnosticPath(request)} (${request.resourceType()})`);
-    } else if ((request.resourceType() === 'document' || api) && ((redirect && accessLogin(target, request.url())) || denied)) {
+    } else if (denied || ((request.resourceType() === 'document' || api || surface.accessScopedAssets?.includes(pathname))
+      && redirect && accessLogin(target, request.url()))) {
       add('access', `Access rejected ${diagnosticPath(request)} (HTTP ${response.status()})`, 'BLIND_CREDENTIAL');
     } else if (response.status() >= 400) {
       add('http', `HTTP ${response.status()} ${diagnosticPath(request)} (${request.resourceType()})`);
@@ -371,6 +388,7 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
       minText: surface.minLandmarkText ?? 1,
       minChildren: surface.minLandmarkChildren ?? 1,
       viewportWidth: viewport.width,
+      allowNavigationLandmark: surface.allowNavigationLandmark,
     });
     const reached = response?.status() === 200 && finalUrl !== 'about:blank' && !accessLogin(finalUrl);
     let journeyPassed = reached;
@@ -391,7 +409,8 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
       if (!found) fail('landmark', `Missing ${landmark} landmark`);
       else {
         if (!hydrated) fail('landmark', `Blank ${landmark} landmark: no rendered text or content`);
-        if (height < 80) fail('landmark', `${landmark} landmark height ${Math.round(height)}px is below 80px`);
+        const minHeight = surface.minLandmarkHeight ?? 80;
+        if (height < minHeight) fail('landmark', `${landmark} landmark height ${Math.round(height)}px is below ${minHeight}px`);
       }
       for (const image of badImages) fail('image', `Visible image failed to decode: ${displayUrl(image, clean)}`);
       if (overflow > 1) fail('overflow', `Horizontal overflow by ${overflow}px`);
@@ -507,7 +526,6 @@ export async function verifyLive(cfg, opts, env = process.env) {
   const id = `verify_live_${randomUUID()}`;
   const out = resolve(opts.out ?? (env.EVOKE_OUT ? join(env.EVOKE_OUT, id) : join(cfg.stateDir, 'verify-live', id)));
   const clean = redactor(env, cfg);
-  const headers = credentials(env);
   await mkdir(out, { recursive: true, mode: 0o700 });
   const browser = await launchChrome(env).catch(() => null);
   const results = [];
@@ -515,7 +533,7 @@ export async function verifyLive(cfg, opts, env = process.env) {
     // Limit the number of simultaneous Chrome contexts even on a full sweep.
     for (let i = 0; i < opts.surfaces.length; i += 3) {
       results.push(...await Promise.all(opts.surfaces.slice(i, i + 3)
-        .map((surface) => checkSurface(browser, surface, opts, out, headers, clean))));
+        .map((surface) => checkSurface(browser, surface, opts, out, credentials(surface, env), clean))));
     }
   } finally {
     await browser?.close().catch(() => {});
