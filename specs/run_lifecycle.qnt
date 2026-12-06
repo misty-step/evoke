@@ -3,7 +3,7 @@ module run_lifecycle {
   // Retried operations can present a different amount.
   type Run = { phase: str, prior: str, receipt: bool, settlements: int,
     builder: str, verifier: str, verified: bool, passed: bool, expired: bool,
-    debt: str, promoted: bool, deadline: int, variedFactor: str }
+    state: str, cold_cross_family_verified: bool, end_user_evidence_attached: bool, mirari_check_passed: bool, debt: str, deadline: int, variedFactor: str }
   var runs: int -> Run
   var debits: List[(int, int, int)]
   var spend: int
@@ -14,7 +14,7 @@ module run_lifecycle {
   pure val factors = Set("model", "effort", "prompt", "skill", "mcp", "cmd")
   pure val emptyRun = { phase: "absent", prior: "absent", receipt: false,
     settlements: 0, builder: "builder", verifier: "", verified: false, passed: false,
-    expired: false, debt: "none", promoted: false, deadline: 0, variedFactor: "" }
+    expired: false, debt: "none", state: "Pending", cold_cross_family_verified: false, end_user_evidence_attached: false, mirari_check_passed: false, deadline: 0, variedFactor: "" }
   action init = all {
     runs' = ids.mapBy(_ => emptyRun),
     debits' = [],
@@ -64,7 +64,7 @@ module run_lifecycle {
     val r = runs.get(id)
     all {
       r.phase == "completed", r.verifier != "", not(r.verified),
-      write(id, { ...r, verified: true, passed: ok }),
+      write(id, { ...r, verified: true, passed: ok, cold_cross_family_verified: ok }),
     }
   }
   action settleRun(id) = {
@@ -116,12 +116,20 @@ module run_lifecycle {
       write(id, { ...r, debt: "open" }),
     }
   }
-  action promoteBreakGlass(id) = {
+  pure def canShip(r) = and {
+    r.cold_cross_family_verified, r.end_user_evidence_attached, r.mirari_check_passed,
+  }
+  action attachEvidence(id) = {
     val r = runs.get(id)
-    all {
-      r.debt == "open", not(r.promoted),
-      write(id, { ...r, promoted: true }),
-    }
+    all { r.cold_cross_family_verified, write(id, { ...r, end_user_evidence_attached: true }) }
+  }
+  action passMirariCheck(id) = {
+    val r = runs.get(id)
+    all { r.end_user_evidence_attached, write(id, { ...r, mirari_check_passed: true }) }
+  }
+  action ship(id) = {
+    val r = runs.get(id)
+    all { r.phase == "settled", canShip(r), write(id, { ...r, state: "Shipped" }) }
   }
   action resolveBreakGlassDebt(id) = {
     val r = runs.get(id)
@@ -143,7 +151,7 @@ module run_lifecycle {
       dispatchColdVerifier(id, family), completeVerification(id, ok),
       settleRun(id), expireLeaseAndReap, duplicateWebhookReplay,
       cancelRun(id), recordCostDebit(id, op, amount), openBreakGlassDebt(id),
-      promoteBreakGlass(id), resolveBreakGlassDebt(id),
+      attachEvidence(id), passMirariCheck(id), ship(id), resolveBreakGlassDebt(id),
     }
   }
 
@@ -167,9 +175,9 @@ module run_lifecycle {
     spend == debits.foldl(0, (total, d) => total + d._3),
   }
   val stateTransitionTotality = ids.forall(id => edge(runs.get(id).prior, runs.get(id).phase))
-  val breakGlassAlwaysLoud = ids.forall(id => {
+  val inv_shipped_requires_inescapable_d192 = ids.forall(id => {
     val r = runs.get(id)
-    not(r.promoted) or r.debt != "none"
+    (r.state == "Shipped") implies (r.cold_cross_family_verified and r.end_user_evidence_attached and r.mirari_check_passed)
   })
   val buildsArePaired = {
     val control = runs.get(0)
@@ -184,7 +192,7 @@ module run_lifecycle {
   }
   val allInvariants = and {
     noDoubleSettlement, noOrphanRunningWithoutReceipt, strictCrossFamilyVerification,
-    noDoubleCostDebit, stateTransitionTotality, breakGlassAlwaysLoud, buildsArePaired,
+    noDoubleCostDebit, stateTransitionTotality, inv_shipped_requires_inescapable_d192, buildsArePaired,
   }
 
   run verificationTest = init.then(dispatchTwincast("prompt", Set("prompt")))
@@ -202,6 +210,19 @@ module run_lifecycle {
       and not(validComparison("skill", Set("model"))))
     .then(dispatchTwincast("skill", Set("skill"))).then(cancelRun(0))
     .then(recordCostDebit(0, 0, 1)).then(recordCostDebit(0, 0, 2))
-    .then(openBreakGlassDebt(0)).then(promoteBreakGlass(0)).then(resolveBreakGlassDebt(0))
-    .expect(allInvariants and spend == 1 and runs.get(0).promoted)
+    .then(openBreakGlassDebt(0)).then(resolveBreakGlassDebt(0))
+    .expect(allInvariants and spend == 1 and runs.get(0).state != "Shipped")
+  run shippingGuardsTest = init.then(dispatchTwincast("model", Set("model")))
+    .then(claimSandbox(0)).then(completeBuild(0, true)).then(dispatchColdVerifier(0, "cold"))
+    .then(completeVerification(0, true)).then(settleRun(0))
+    .expect(not(canShip(runs.get(0))))
+    .then(attachEvidence(0)).expect(not(canShip(runs.get(0))))
+    .then(passMirariCheck(0)).then(ship(0))
+    .expect(runs.get(0).state == "Shipped" and inv_shipped_requires_inescapable_d192)
+  run shipWithoutProofTest = init.then(dispatchTwincast("model", Set("model")))
+    .then(claimSandbox(0)).then(completeBuild(0, true)).then(dispatchColdVerifier(0, "cold"))
+    .then(completeVerification(0, true)).then(settleRun(0)).then(ship(0).fail())
+  run missingGateTest = init.expect(Set(true, false).forall(v => Set(true, false).forall(e =>
+    Set(true, false).forall(c => canShip({ ...emptyRun, cold_cross_family_verified: v,
+      end_user_evidence_attached: e, mirari_check_passed: c }) == (v and e and c)))))
 }

@@ -405,6 +405,11 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
     if (journeyPassed && surface.journey !== OVERMIND_JOURNEY) {
       const { found, height, hydrated, badImages, overflow } = surface.journey === VERDICT_JOURNEY
         ? await takeReading() : await settle(pending, takeReading);
+      if (surface.publicNavSelector) {
+        const links = await page.locator(surface.publicNavSelector).allInnerTexts();
+        if (!links.some(label => label.trim())) fail('landmark', 'Missing public header navigation');
+        if (/upkeep|admin org agent|jake['’]s field/i.test(links.join(' '))) fail('landmark', 'Staff navigation on public storefront');
+      }
       const landmark = `<${surface.readySelector}>`;
       if (!found) fail('landmark', `Missing ${landmark} landmark`);
       else {

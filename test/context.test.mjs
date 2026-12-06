@@ -177,7 +177,7 @@ test('HTML gate applies CSS to heading siblings and scopes copy and navigation r
 test('CLI --check returns JSON and exits 1 on scoped violations and 0 after correction', async (t) => {
   const file = join(await temp(t), 'landing.html');
   const args = ['context', '--check', file, '--domain', 'starvingplumbers.com', '--json'];
-  for (const [label, code] of [['Upkeep', 1], ['Book service', 0]]) {
+  for (const [label, code] of [['Upkeep', 1], ['Knowledge compounds.', 1], ['Like a misty step', 1], ['Book service', 0]]) {
     await writeFile(file, `<nav><a>${label}</a></nav>`);
     const r = await runCli(args);
     assert.equal(r.code, code, r.stdout);

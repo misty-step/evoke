@@ -45,7 +45,7 @@ test('watchdog records all ten registry surfaces and checks both viewports on a 
   assert.equal(snapshot.surfaces['upkeep-app'].status, 'PASS');
 });
 
-test('Upkeep Watchdog checks protected health, tabs, assets and boot API with dedicated or fallback credentials',
+test('Upkeep Watchdog checks protected health, public navigation, assets and boot API with dedicated or fallback credentials',
   { timeout: 35_000 }, async (t) => {
     const calls = [];
     const dedicated = ['fixture-upkeep-id', 'fixture-upkeep-secret'];
@@ -53,15 +53,15 @@ test('Upkeep Watchdog checks protected health, tabs, assets and boot API with de
     const assets = {
       '/': ['text/html', `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
         <link rel="icon" href="/mark.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/public.css">
-        <nav><div id="tabs"></div></nav><script type="module" src="/app.mjs"></script>`],
+        <header><nav></nav></header><main>Starving Plumbers</main><script type="module" src="/app.mjs"></script>`],
       '/healthz': ['application/json', '{}'],
-      '/api/state': ['application/json', '{"tab":"Intake"}'],
+      '/api/state': ['application/json', '{"tab":"Book service"}'],
       '/style.css': ['text/css', 'nav a { display: inline-block; padding: 8px; }'],
       '/mark.svg': ['image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16"/></svg>'],
       '/public.css': ['text/css', 'body { margin: 0; }'],
       '/app.mjs': ['text/javascript', `const { tab } = await (await fetch('/api/state')).json();
         const link = document.createElement('a'); link.href = '#intake'; link.textContent = tab;
-        document.querySelector('#tabs').append(link);`],
+        document.querySelector('header nav').append(link);`],
     };
     const site = createServer((req, res) => {
       const path = req.url;

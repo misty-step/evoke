@@ -4,6 +4,7 @@ import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { addIntent, mirariBin } from './helpers/d192.mjs';
 import { canonicalJson } from '../src/rules.mjs';
 import worker from '../worker/src/index.mjs';
 import { isolatedEnv, runCli } from './helpers/cli.mjs';
@@ -81,6 +82,7 @@ test('fleet rules validate and apply six independent weekly dispatches', async t
 test('CLI gauntlet runs repo checks and writes an Ed25519-verifiable bundle with R2 video', async t => {
   const { edge, env } = await localEdge(t);
   const cwd = await newCheckout(t);
+  await addIntent(cwd, 'cli:evoke');
   for (const path of ['package.json', 'specs', 'src', 'worker/src', 'worker/migrations']) {
     await cp(resolve(path), join(cwd, path), { recursive: true });
   }
@@ -102,10 +104,17 @@ const [, , , repo, , commit, , video] = process.argv;
 assert.equal(repo, 'misty-step/evoke');
 assert.equal(process.env.EVOKE_VERIFIER_SK, undefined);
 copyFileSync(process.env.EVOKE_TEST_VIDEO, video);
-console.log(JSON.stringify({ commit, verifier_family: 'cold', passed: true }));
+console.log(JSON.stringify({ commit, verifier_family: 'cold', passed: true, evidence: {
+  id: 'journey', surface: 'cli:evoke', surface_kind: 'cli', verdict: 'PASS',
+  builder: { family: 'builder', model: 'builder-model', harness: 'build' },
+  verifier: { family: 'cold', model: 'cold-model', harness: 'verifier' },
+  steps: ['Read a run receipt'], e2e_log: 'evoke show run-1 returned the stored transcript'
+} }));
 `, { mode: 0o700 });
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
-  Object.assign(env, { EVOKE_TEST_VIDEO: resolve('site/media/walkthrough.mp4'), EVOKE_COLD_VERIFIER: runner, EVOKE_COLD_VERIFIER_FAMILY: 'cold',
+  Object.assign(env, { MIRARI_VERIFIER_PUBKEY: publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex'),
+    EVOKE_VERIFIER_PK: publicKey.export({ type: 'spki', format: 'pem' }),
+    EVOKE_BUILDER_FAMILY: 'builder', EVOKE_MIRARI_BIN: mirariBin, EVOKE_TEST_VIDEO: resolve('site/media/walkthrough.mp4'), EVOKE_COLD_VERIFIER: runner, EVOKE_COLD_VERIFIER_FAMILY: 'cold',
     EVOKE_VERIFIER_SK: privateKey.export({ type: 'pkcs8', format: 'pem' }) });
   const applied = await runCli(['rules', 'apply', '-f', 'fleet/intent-proof.yaml'], env);
   assert.equal(applied.code, 0, applied.stderr);
@@ -141,19 +150,16 @@ console.log(JSON.stringify({ commit, verifier_family: 'cold', passed: true }));
     [{ run_id: dispatch_id, status: 'settled' }]);
 });
 
-test('gate fails closed when Mirari fails and only acknowledges break glass after debt creation', async t => {
+test('promotion cannot use break-glass debt as a substitute for proof', async t => {
   const { edge, env } = await localEdge(t);
   const cwd = await newCheckout(t);
-  const args = ['mirari-check', '--repo', 'misty-step/evoke', '--stage', 'merge'];
-  env.EVOKE_MIRARI_BIN = '/bin/false';
-  assert.equal((await runCli(args, env, cwd)).code, 1);
-  edge.setDown(true);
-  assert.equal((await runCli([...args, '--break-glass', 'operational incident'], env, cwd)).code, 1);
-  edge.setDown(false);
-  const result = await runCli([...args, '--break-glass', 'operational incident'], env, cwd);
-  assert.equal(result.code, 0, result.stderr);
-  assert.match(result.stderr, /BREAK GLASS debt:/);
-  assert.equal(edge.env.DB.query("SELECT COUNT(*) AS n FROM events WHERE event_type = 'debt.opened'")[0].n, 1);
+  for (const stage of ['merge', 'deploy']) {
+    const result = await runCli(['mirari-check', '--repo', 'misty-step/evoke', '--stage', stage,
+      '--break-glass', 'operational incident'], env, cwd);
+    assert.notEqual(result.code, 0);
+    assert.match(result.stderr, /--break-glass/);
+  }
+  assert.equal(edge.env.DB.query("SELECT COUNT(*) AS n FROM events WHERE event_type = 'debt.opened'")[0].n, 0);
 });
 
 test('reaper groups expired entries using only recent, repo-scoped failure traces', async t => {

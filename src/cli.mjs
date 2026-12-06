@@ -1,6 +1,7 @@
 import { expandFleet, FLEET_SCHEMA } from './fleet.mjs';
 import { runReaper } from './reaper.mjs';
-import { mirariGate, prove } from './mirari.mjs';
+import { rejectVerificationBypass } from './duel.mjs';
+import { mirariGate, prove, ship } from './mirari.mjs';
 // evoke CLI dispatcher. bin/evoke.mjs is a two-line shim around main().
 
 import { parseArgs } from 'node:util';
@@ -12,7 +13,7 @@ import { auditFoundations, parseFoundationsArgs } from './foundations.mjs';
 import { request } from './api.mjs';
 import { checkReadOnlySql } from './sqlguard.mjs';
 import { flushOutbox, listOutbox } from './outbox.mjs';
-import { executeRun, parsePutArgs, parseRunArgs, putFile, RUN_KINDS, TWINCAST_BUILD_COMMAND } from './run.mjs';
+import { executeRun, parsePutArgs, parseRunArgs, putFile, RUN_KINDS } from './run.mjs';
 import { parseCouncilArgs, runCouncil } from './council.mjs';
 import { UsageError } from './errors.mjs';
 import {
@@ -72,7 +73,9 @@ ${VERIFY_LIVE_HELP}
                      [--triage-cmd <cmd>] [--cooldown-min <120>] [--json]
   evoke reaper --repo <owner/repo> --base <branch> [--open-pr]
   evoke prove --repo <owner/repo> --builder-family <family> --verifier-family <family> [--commit <sha>] [--dispatch-id <id>]
-  evoke mirari-check --repo <owner/repo> --stage <merge|deploy> [--commit <sha>] [--break-glass <reason> | --resolve-debt <id>]
+  evoke ship --repo <owner/repo> --proof <bundle.json> [--mirari-bin <path>] [--json]
+  evoke prove --repo <owner/repo> --proof <bundle.json> [--mirari-bin <path>] [--json]
+  evoke mirari-check --repo <owner/repo> --stage <merge|deploy> [--commit <sha>] [--proof <bundle.json>] [--mirari-bin <path>] [--json]
   evoke rules list [--all] [--source <src>] [--json]
   evoke rules add --id <id> --source <src> --event <type> [--repo <owner/repo>] --action-kind <run|council|twincast>
                   [--target <repo@ref>] [--cmd <cmd>] [--preset <p>] [--filter <path=value>]... [--json]
@@ -361,9 +364,7 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
   try {
     const separator = rest.indexOf('--');
     const flags = separator < 0 ? rest : rest.slice(0, separator);
-    if (flags.some((arg) => arg === '--solo-reason' || arg.startsWith('--solo-reason='))) {
-      throw new UsageError(`--solo-reason was removed with build escape hatches. Agent builds must use ${TWINCAST_BUILD_COMMAND} (or evoke duel).`);
-    }
+    rejectVerificationBypass(flags);
     const cfg = loadConfig(env);
     switch (verb) {
       case undefined:
@@ -396,6 +397,8 @@ export async function main(argv, { env = process.env, io = stdio } = {}) {
       }
       case 'reaper':
         return await runReaper(cfg, rest, env, io);
+      case 'ship':
+        return await ship(cfg, rest, env, io);
       case 'prove':
         return await prove(cfg, rest, env, io);
       case 'mirari-check':
