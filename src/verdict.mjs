@@ -416,7 +416,7 @@ export async function addVerdictCandidates(cfg, deck, candidates, { blind = true
       const lineage = lineages[i];
       const textPatterns = lineage?.parent_id ? [...patterns, ...declaredPatterns([lineage.parent_id])] : patterns;
       if (text.some((value) => !blindVisible(value, textPatterns, Boolean(lineage)))
-        || urls.some((url) => !blindVisible(url, patterns) || !safeUrl(url, patterns))) {
+        || urls.some((url) => !blindVisible(url, textPatterns, true) || !safeUrl(url, patterns))) {
         throw new UsageError('Blind candidate contains provenance or unsafe data in visible fields or media URLs');
       }
     }

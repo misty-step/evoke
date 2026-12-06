@@ -32,8 +32,8 @@ Configuration comes from the environment, or from `~/.config/evoke/evoke.env` (k
 ## Verbs
 
 ```sh
-# 1. Execute from a remote ref, recorded. Then attach evidence.
-evoke run acme/example@v1.0 --record --seat fable --skills tdd -- npm test
+# 1. Verify a remote ref, record the run, and attach evidence.
+evoke run acme/example@v1.0 --kind verify --record -- npm test
 evoke run acme/example@main --prompt task.md --stage ./fixtures -- 'ls "$EVOKE_STAGE_DIR"; cat "$EVOKE_PROMPT_FILE"'
 evoke put demo.mp4 --run run_0mx9drgiq536890fb80f14022 --kind video
 
@@ -83,11 +83,11 @@ The edge checks a `verified` claim too. If any referenced artifact is missing fr
 
 `--dry-run` prints the full plan, including the in-VM script, and never calls Boat or the Record. If the ref cannot be resolved, the plan reports `resolve_error` and `base_sha: null`. A real run fails closed instead.
 
-Use `--kind build|verify|deploy|scout|canary|ops` to classify a run. The default is `ops`. A solo build requires a non-empty `--solo-reason`, for example `evoke run acme/example@main --kind build --solo-reason "urgent hotfix" -- ./build.sh`. The Record stores the classification as `meta.run_kind` and the reason as `meta.solo_reason`.
+Use `evoke run` for deterministic jobs and cold verification. Set `--kind verify|deploy|scout|canary|ops` to classify a run in the Record as `meta.run_kind`. The default is `ops`. Agent builds require `evoke twincast --vary <model|reasoning|prompt|skill>`.
 
 The checkout fetches one commit of history by default. Use `evoke run misty-step/evoke@master --depth 0 -- mirari gallery check` when the job needs full history.
 
-**Twincast Coverage %** is the percentage of recorded build runs with a `duel_id`. Each twincast contributes two build runs. The query returns `NULL` for the percentage when there are zero classified builds.
+**Twincast Coverage %** is the percentage of recorded build runs with a `duel_id`. Each twincast contributes two build runs. The query includes historical runs and returns `NULL` when there are zero classified builds.
 
 ```sh
 evoke sql "SELECT COUNT(duel_id) AS twincast_build_runs, COUNT(*) AS build_runs,
@@ -142,7 +142,7 @@ The seats are a frozen constant in [`src/council.mjs`](src/council.mjs): `claude
 
 ### `evoke twincast`
 
-Use `evoke twincast` for builds. State a hypothesis, name one factor with `--vary skill|mcp|model|effort|prompt`, and supply `--control` and `--treatment` specs. Each spec can be a scalar for the varied factor, comma-separated key-value pairs such as `seat=claude-opus-5-5,skills=animate`, or a JSON object such as `{"model":"gpt-6.2-sol","skill":["animate"]}`. The command after `--` and shared flags such as `--seat`, `--skills`, `--mcp`, and `--profile` apply to both arms. Arm specs can override factor values. Identical arms, multiple differences, or a mismatch with `--vary` exit 2 before a VM boots.
+Use `evoke twincast` for agent builds. State a hypothesis, name one factor with `--vary model|reasoning|prompt|skill|mcp`, and supply `--control` and `--treatment` specs. Each spec can be a scalar for the varied factor, comma-separated key-value pairs such as `seat=claude-opus-5-5,skills=animate`, or a JSON object such as `{"model":"gpt-6.2-sol","skill":["animate"]}`. The command after `--` and shared flags such as `--seat`, `--skills`, `--mcp`, and `--profile` apply to both arms. Arm specs can override factor values. Identical arms, multiple differences, or a mismatch with `--vary` exit 2 before a VM boots.
 
 With `--vary prompt`, an arm value of `@path/to/file.md` reads the prompt from that file (scrubbed, like `evoke run --prompt`) and ships its contents to the VM as `$EVOKE_PROMPT_FILE`. A bare value that is the path of an existing `.md`, `.markdown`, or `.txt` file is read the same way. Any other value is a literal inline prompt. A missing or empty `@file` exits 2. The dry-run plan shows each arm's scrubbed prompt text and lists the source files under `prompt_files`.
 
@@ -151,11 +151,11 @@ evoke twincast --repo acme/example@main --hypothesis "A structured brief yields 
   --vary prompt --control @prompts/structured.md --treatment @prompts/dump.md --dry-run -- ./build.sh
 ```
 
-Skills and MCP servers use the run engine's provisioning. `--vary mcp` requires `--profile`, including for dry runs. The command can read `$EVOKE_MODEL` (also `$EVOKE_SEAT`), `$EVOKE_EFFORT`, or the inline arm prompt via `$EVOKE_PROMPT_FILE`. `--record` collects evidence from `$EVOKE_OUT`. The two arms run in parallel on separate VMs from a single resolved `base_sha`. Both build records carry the `duel_id`, hypothesis, varied factor, and effective factor values.
+Skills and MCP servers use the run engine's provisioning. `--vary mcp` requires `--profile`, including for dry runs. The command can read `$EVOKE_MODEL` (also `$EVOKE_SEAT`), the reasoning level as `$EVOKE_EFFORT`, or the arm prompt via `$EVOKE_PROMPT_FILE`. `--record` collects evidence from `$EVOKE_OUT`. The two arms run in parallel on separate VMs from a single resolved `base_sha`. Both build records carry the `duel_id`, hypothesis, varied factor, and effective factor values. The Record and Verdict use the `effort` field for reasoning.
 
 `--judge` accepts `human` (default), `frontier`, `verdict:human`, or `verdict:frontier`. With `VERDICT_URL` configured, Evoke submits plain-text results to `POST /api/duels`. Verdict assigns the slots visible to judges. Evoke saves its salted A/B mapping locally under `$EVOKE_STATE_DIR/duels`. The JSON summary and the Record's `duel.completed` event carry the experiment, run and evidence references, and registration status. An unset URL reports `unwired`. A retryable failure reports `queued` and can be retried with `evoke outbox --flush`. A permanent HTTP rejection reports `rejected`. Registration status leaves the arm exit codes intact.
 
-`evoke duel` is a silent compatibility alias. `--a` and `--b` remain aliases for `--control` and `--treatment`. The legacy pair still accepts embedded `cmd=` specs and `--vary cmd`. `skills`, `seat`, and `prompt_style` normalize to `skill`, `model`, and `prompt`.
+`evoke duel` is a silent compatibility alias. `--a` and `--b` remain aliases for `--control` and `--treatment`. The legacy pair still accepts embedded `cmd=` specs and `--vary cmd`. `effort`, `skills`, `seat`, and `prompt_style` are accepted spellings for `reasoning`, `skill`, `model`, and `prompt`.
 
 ### `evoke rules`: Event → Rule → Run
 
@@ -435,7 +435,7 @@ Deploying: create the D1 database and R2 bucket, put the real `database_id` in `
 npm test
 ```
 
-`node --test` covers:
+The Quint model checks paired, one-factor build dispatch and the per-arm lifecycle invariants. `node --test` covers:
 
 - Every scrubber family
 - Remote ref resolution against a real bare repo, including annotated and nested tags

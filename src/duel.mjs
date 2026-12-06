@@ -17,7 +17,7 @@ export const TWINCAST_FACTORS = Object.freeze(['skill', 'mcp', 'model', 'effort'
 export const JUDGES = Object.freeze(['human', 'frontier', 'verdict:human', 'verdict:frontier']);
 const ALIASES = new Map([
   ...[...TWINCAST_FACTORS, 'cmd'].map((key) => [key, key]),
-  ['skills', 'skill'], ['mcps', 'mcp'], ['seat', 'model'], ['prompt_style', 'prompt'],
+  ['skills', 'skill'], ['mcps', 'mcp'], ['seat', 'model'], ['reasoning', 'effort'], ['prompt_style', 'prompt'],
 ]);
 const LEGACY_FACTORS = ['cmd', 'seat', 'skills', 'prompt'];
 const ROLES = ['control', 'treatment'];

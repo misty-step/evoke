@@ -243,6 +243,7 @@ test('Verdict rejects invalid candidate flags and blind provenance locally', asy
     [['--preview', 'https://assets.example/linen-design.html'], /provenance/],
     [['--image', 'https://assets.example/tryjuice.png'], /provenance/],
     [['--desktop', 'https://assets.example/gpt-next.png'], /provenance/],
+    [['--preview', 'https://assets.example/gen-2/preview.html'], /provenance/],
     [['--engine', 'custom-engine', '--body', 'The custom_engine layout.', ...goodMedia], /provenance/],
     [['--model', 'unnamed-model', '--desktop', 'https://assets.example/unnamed-model.png'], /provenance/],
     [['--label', 'Secret Designer', '--title', 'Secret Designer draft', ...goodMedia], /provenance/],
@@ -280,12 +281,13 @@ test('Verdict stores flag and file lineage in private provenance without changin
   const base = ['add-candidate', '--deck', 'landing', '--json'];
   const title = 'Editorial layout';
   const body = 'A compact composition with a clear starting point.';
-  const fields = ['--id', 'candidate-02', '--title', title, '--body', body];
+  const desktop = 'https://assets.example/screen.png';
+  const fields = ['--id', 'candidate-02', '--title', title, '--body', body, '--desktop', desktop];
   const flags = ['--generation', '2', '--parent-id', 'candidate-01', '--origin', 'mutation'];
   assert.equal((await cli([...base, ...fields, ...flags])).code, 0);
   const lineage = { generation: 2, parent_id: 'candidate-01', origin: 'mutation' };
   assert.deepEqual(calls[0].body.candidates[0], {
-    id: 'candidate-02', title, body, media: {}, lineage, provenance: { lineage },
+    id: 'candidate-02', title, body, media: { desktop }, lineage, provenance: { lineage },
   });
 
   const file = join(dir, 'lineage.json');
@@ -311,6 +313,8 @@ test('Verdict stores flag and file lineage in private provenance without changin
     [[...flags, '--title', 'Mutation study'], /provenance/],
     [[...flags, '--body', 'A new concept from candidate-01.'], /provenance/],
     [[...flags, '--body', 'The concept for Gen 2.'], /provenance/],
+    [[...flags, '--image', 'https://assets.example/candidate%252D01/screen.png'], /provenance/],
+    [[...flags, '--preview', 'https://assets.example/screen.html?origin=survivor'], /provenance/],
   ]) {
     const result = await cli([...base, ...fields, ...extra]);
     assert.equal(result.code, 2, result.stdout);

@@ -72,10 +72,12 @@ test('help advertises twincast, and duel is a silent alias for the same plan', a
   const help = await runCli(['--help'], env);
   assert.equal(help.code, 0);
   assert.match(help.stdout, /^  evoke twincast --repo/m);
+  assert.match(help.stdout, /--vary <model\|reasoning\|prompt\|skill\|mcp>/);
+  assert.doesNotMatch(help.stdout, /--solo-reason|--kind <build/);
   assert.match(help.stdout, /--action-kind <run\|council\|twincast>/);
   assert.doesNotMatch(help.stdout, /evoke duel|^\s+--(?:profile|env) /m);
 
-  const args = [...TWINCAST.slice(1), '--dry-run', '--vary', 'effort', '--control', 'low', '--treatment', 'high', '--', 'true'];
+  const args = [...TWINCAST.slice(1), '--dry-run', '--vary', 'reasoning', '--control', 'low', '--treatment', 'high', '--', 'true'];
   const plans = [];
   for (const verb of ['twincast', 'duel']) {
     const result = await runCli([verb, ...args], env);
@@ -163,7 +165,7 @@ const experiments = [
   { factor: 'model', alias: 'seat', control: 'seat=claude-opus-5-5,skills=first', treatment: '{"model":"gpt-6.2-sol","skill":["first"]}',
     expected: ['claude-opus-5-5', 'gpt-6.2-sol'], command: 'test "$EVOKE_MODEL" = "$EVOKE_SEAT" && echo "$EVOKE_MODEL"',
     output: ['claude-opus-5-5', 'gpt-6.2-sol'] },
-  { factor: 'effort', alias: 'effort', control: 'low', treatment: 'high', expected: ['low', 'high'],
+  { factor: 'effort', alias: 'reasoning', control: 'low', treatment: 'high', expected: ['low', 'high'],
     command: 'echo "$EVOKE_EFFORT"', output: ['low', 'high'] },
   { factor: 'prompt', alias: 'prompt_style', control: 'structured-spec', treatment: 'high-bitrate-dump',
     expected: ['structured-spec', 'high-bitrate-dump'], command: 'cat "$EVOKE_PROMPT_FILE"',
@@ -247,6 +249,7 @@ test('twincast resolves a peeled base once, runs both arms concurrently and regi
   assert.equal(r.code, 0, r.stderr || r.stdout);
   const { duel_id: id, blind_commitment: commitment } = r.json;
   assert.match(id, /^duel_/);
+  assert.equal(r.json.diff_count, 1);
   assert.equal(readFileSync(join(dir, 'git.log'), 'utf8'), 'resolve\n');
   assert.equal(r.json.base_sha, remote.commits.main1);
   assert.deepEqual(r.json.verdict_registration, { status: 'registered', duel_id: 'verdict-match' });
@@ -353,48 +356,64 @@ test('a failed arm still produces a completed experiment with both run records',
   assert.deepEqual(completedEvent(r.json.duel_id), r.json);
 });
 
-test('run kinds persist in the cloud and enable an exact Twincast Coverage query', async (t) => {
+test('the removed --solo-reason flag fails fast with Twincast guidance', async (t) => {
   const env = setup(t);
-  const base = ['run', REPO, '--json'];
-  const command = ['--', 'true'];
-  const before = edge.env.DB.query("SELECT COUNT(*) AS n FROM runs WHERE json_extract(meta_json, '$.run_kind') = 'build'")[0].n;
-  const message = 'Solo build runs require --solo-reason "<why>" (prefer evoke twincast for builds to maintain Twincast Coverage %)';
-  for (const reason of [[], ['--solo-reason', ''], ['--solo-reason', '   ']]) {
-    const r = await runCli([...base, '--kind', 'build', ...reason, ...command], env);
-    assert.deepEqual([r.code, r.json.error], [2, message]);
+  for (const args of [
+    ['run', REPO, '--kind', 'build', '--solo-reason', 'urgent fix'],
+    ['run', REPO, '--kind', 'verify', '--solo-reason'],
+    ['twincast', '--solo-reason=urgent fix'],
+  ]) {
+    const r = await runCli([...args, '--json', '--', 'true'], env);
+    assert.equal(r.code, 2);
+    assert.match(r.json.error, /^--solo-reason was removed with build escape hatches\./);
+    assert.match(r.json.error, /Agent builds must use evoke twincast --vary <model\|reasoning\|prompt\|skill> \(or evoke duel\)/);
   }
   assert.equal(existsSync(env.FAKE_BOAT_ROOT), false);
-  assert.equal((await runCli([...base, '--kind', 'invalid', ...command], env)).code, 2);
+});
 
-  const solo = await runCli([...base, '--kind', 'build', '--solo-reason', '  hotfix deadline  ', ...command], env);
-  assert.equal(solo.code, 0, solo.stderr);
-  assert.equal(solo.json.ack, true);
-  assert.equal(solo.json.meta.run_kind, 'build');
-  assert.equal(solo.json.meta.solo_reason, 'hotfix deadline');
-  const [row] = edge.env.DB.query('SELECT duel_id, meta_json FROM runs WHERE run_id = ?', solo.json.run_id);
-  assert.equal(row.duel_id, null);
-  assert.equal(JSON.parse(row.meta_json).solo_reason, 'hotfix deadline');
+test('evoke run rejects build dispatch and dry runs before preparing inputs', async (t) => {
+  const env = setup(t);
+  for (const args of [[], [REPO, '--prompt', '/missing/prompt.md', '--', 'true'], [REPO, '--dry-run', '--', 'true']]) {
+    const r = await runCli(['run', '--json', '--kind', 'build', ...args], env);
+    assert.equal(r.code, 2);
+    assert.match(r.json.error, /^Agent builds must use evoke twincast --vary <model\|reasoning\|prompt\|skill>\.$/);
+  }
+  assert.equal(existsSync(env.FAKE_BOAT_ROOT), false);
+  assert.equal((await runCli(['run', REPO, '--kind', 'invalid', '--', 'true'], env)).code, 2);
+});
 
+test('evoke run --kind verify and the other non-build kinds still record single runs', async (t) => {
+  const env = setup(t);
   for (const kind of ['verify', 'deploy', 'scout', 'canary', 'ops', null]) {
     const kindFlag = kind ? ['--kind', kind] : [];
-    const r = await runCli([...base, ...kindFlag, ...command], env);
+    const r = await runCli(['run', REPO, '--json', ...kindFlag, '--', 'test', '--solo-reason', '=', '--solo-reason'], env);
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.json.ack, true);
     assert.equal(r.json.meta.run_kind, kind ?? 'ops');
-    assert.equal(r.json.meta.solo_reason, undefined);
+    const [row] = edge.env.DB.query('SELECT duel_id, meta_json FROM runs WHERE run_id = ?', r.json.run_id);
+    assert.equal(row.duel_id, null);
+    assert.equal(JSON.parse(row.meta_json).run_kind, kind ?? 'ops');
   }
+});
 
-  const duel = await runCli([...TWINCAST, '--vary', 'effort', '--control', 'low', '--treatment', 'high', ...command], env);
+test('a Twincast adds exactly two build records with one differing factor', async (t) => {
+  const env = setup(t);
+  const countBuilds = () => edge.env.DB.query("SELECT COUNT(*) AS n FROM runs WHERE json_extract(meta_json, '$.run_kind') = 'build'")[0].n;
+  const before = countBuilds();
+  const duel = await runCli([...TWINCAST, '--vary', 'reasoning', '--control', 'low', '--treatment', 'high', '--', 'true'], env);
   assert.equal(duel.code, 0, duel.stderr);
-  const total = edge.env.DB.query("SELECT COUNT(*) AS n FROM runs WHERE json_extract(meta_json, '$.run_kind') = 'build'")[0].n;
-  assert.equal(total - before, 3);
+  assert.equal(duel.json.diff_count, 1);
+  const [control, treatment] = duel.json.arms;
+  assert.deepEqual([control.factors.effort, treatment.factors.effort], ['low', 'high']);
+  assert.deepEqual(treatment.factors, { ...control.factors, effort: 'high' });
+  assert.equal(countBuilds() - before, 2);
   const query = await runCli(['sql', `SELECT COUNT(duel_id) AS duel_build_runs, COUNT(*) AS build_runs,
     100.0 * COUNT(duel_id) / COUNT(*) AS coverage_pct FROM runs
     WHERE json_extract(meta_json, '$.run_kind') = 'build'
-      AND (duel_id = '${duel.json.duel_id}' OR run_id = '${solo.json.run_id}')`, '--json'], env);
+      AND duel_id = '${duel.json.duel_id}'`, '--json'], env);
   assert.equal(query.code, 0, query.stderr);
   assert.deepEqual(query.json.columns, ['duel_build_runs', 'build_runs', 'coverage_pct']);
-  assert.deepEqual(query.json.rows, [[2, 3, 100 * 2 / 3]]);
+  assert.deepEqual(query.json.rows, [[2, 2, 100]]);
 });
 
 test('twincast records visual evidence and batches both arms into one initiative deck', async (t) => {

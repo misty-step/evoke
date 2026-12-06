@@ -1,17 +1,20 @@
 module run_lifecycle {
-  // Two runs share a ledger. Retried operations can present a different amount.
+  // The arms of one Twincast share a ledger and progress independently.
+  // Retried operations can present a different amount.
   type Run = { phase: str, prior: str, receipt: bool, settlements: int,
     builder: str, verifier: str, verified: bool, passed: bool, expired: bool,
-    debt: str, promoted: bool, deadline: int }
+    debt: str, promoted: bool, deadline: int, variedFactor: str }
   var runs: int -> Run
   var debits: List[(int, int, int)]
   var spend: int
   var clock: int
 
   pure val ids = Set(0, 1)
+  // Internal factor names include effort (reasoning) and the legacy cmd factor.
+  pure val factors = Set("model", "effort", "prompt", "skill", "mcp", "cmd")
   pure val emptyRun = { phase: "absent", prior: "absent", receipt: false,
     settlements: 0, builder: "builder", verifier: "", verified: false, passed: false,
-    expired: false, debt: "none", promoted: false, deadline: 0 }
+    expired: false, debt: "none", promoted: false, deadline: 0, variedFactor: "" }
   action init = all {
     runs' = ids.mapBy(_ => emptyRun),
     debits' = [],
@@ -30,9 +33,14 @@ module run_lifecycle {
     runs' = runs.set(id, r), debits' = debits, spend' = spend, clock' = clock,
   }
   pure def move(r, phase) = { ...r, prior: r.phase, phase: phase }
-  action dispatchRun(id) = all {
-    runs.get(id).phase == "absent",
-    write(id, move(runs.get(id), "queued")),
+  pure def validComparison(vary, differing) = factors.contains(vary) and differing == Set(vary)
+  action dispatchTwincast(vary, differing) = all {
+    validComparison(vary, differing),
+    ids.forall(id => runs.get(id).phase == "absent"),
+    runs' = ids.mapBy(id => { ...move(runs.get(id), "queued"), variedFactor: vary }),
+    debits' = debits,
+    spend' = spend,
+    clock' = clock,
   }
   action claimSandbox(id) = all {
     runs.get(id).phase == "queued",
@@ -128,8 +136,10 @@ module run_lifecycle {
     nondet amount = Set(1, 2).oneOf()
     nondet family = Set("builder", "cold").oneOf()
     nondet ok = Set(true, false).oneOf()
+    nondet vary = factors.oneOf()
+    nondet differing = Set(Set(), Set(vary), Set("model", "prompt")).oneOf()
     any {
-      dispatchRun(id), claimSandbox(id), completeBuild(id, ok),
+      dispatchTwincast(vary, differing), claimSandbox(id), completeBuild(id, ok),
       dispatchColdVerifier(id, family), completeVerification(id, ok),
       settleRun(id), expireLeaseAndReap, duplicateWebhookReplay,
       cancelRun(id), recordCostDebit(id, op, amount), openBreakGlassDebt(id),
@@ -161,19 +171,36 @@ module run_lifecycle {
     val r = runs.get(id)
     not(r.promoted) or r.debt != "none"
   })
+  val buildsArePaired = {
+    val control = runs.get(0)
+    val treatment = runs.get(1)
+    or {
+      control.phase == "absent" and treatment.phase == "absent",
+      and {
+        control.phase != "absent", treatment.phase != "absent",
+        control.variedFactor == treatment.variedFactor, factors.contains(control.variedFactor),
+      },
+    }
+  }
   val allInvariants = and {
     noDoubleSettlement, noOrphanRunningWithoutReceipt, strictCrossFamilyVerification,
-    noDoubleCostDebit, stateTransitionTotality, breakGlassAlwaysLoud,
+    noDoubleCostDebit, stateTransitionTotality, breakGlassAlwaysLoud, buildsArePaired,
   }
 
-  run verificationTest = init.then(dispatchRun(0)).then(claimSandbox(0))
+  run verificationTest = init.then(dispatchTwincast("prompt", Set("prompt")))
+    .expect(allInvariants and ids.forall(id => runs.get(id).phase == "queued"))
+    .then(claimSandbox(0))
     .then(completeBuild(0, true)).then(dispatchColdVerifier(0, "cold"))
     .then(completeVerification(0, true)).then(settleRun(0)).then(duplicateWebhookReplay)
     .expect(allInvariants and runs.get(0).passed and runs.get(0).settlements == 1)
-  run expiryTest = init.then(dispatchRun(1)).then(claimSandbox(1))
+  run expiryTest = init.then(dispatchTwincast("effort", Set("effort"))).then(claimSandbox(1))
     .then(expireLeaseAndReap).then(settleRun(1))
     .expect(allInvariants and runs.get(1).expired and runs.get(1).receipt)
-  run replayAndDebtTest = init.then(dispatchRun(0)).then(cancelRun(0))
+  run replayAndDebtTest = init
+    .expect(not(validComparison("skill", Set()))
+      and not(validComparison("skill", Set("skill", "model")))
+      and not(validComparison("skill", Set("model"))))
+    .then(dispatchTwincast("skill", Set("skill"))).then(cancelRun(0))
     .then(recordCostDebit(0, 0, 1)).then(recordCostDebit(0, 0, 2))
     .then(openBreakGlassDebt(0)).then(promoteBreakGlass(0)).then(resolveBreakGlassDebt(0))
     .expect(allInvariants and spend == 1 and runs.get(0).promoted)
