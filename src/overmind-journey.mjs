@@ -81,7 +81,7 @@ function inspectJudge({ selector, side }) {
   }
   const layer = stage.querySelector(`.judge-layer[data-side="${side}"][data-active="true"]`);
   if (!layer || stage.querySelectorAll('.judge-layer[data-active="true"]').length !== 1
-      || dialog.querySelector(`.judge-switch button[aria-label="${side}"]`)?.getAttribute('aria-pressed') !== 'true') {
+      || dialog.querySelector(`.judge-switch button[data-side="${side}"], .judge-switch button[aria-label="${side}"]`)?.getAttribute('aria-pressed') !== 'true') {
     return `Overmind inline Judge did not activate candidate ${side}`;
   }
   const media = [...layer.querySelectorAll('img, video')].filter((el) =>
@@ -187,8 +187,13 @@ export async function runOvermindCockpitJourney(page, {
   if (!await click(trigger, 'Overmind Judge inline trigger could not be clicked')) return false;
   const dialog = page.locator(JUDGE);
   for (const [index, side] of ['A', 'B', 'A'].entries()) {
-    if (index && !await click(dialog.locator('.judge-switch').getByRole('button', { name: side, exact: true }),
-      `Overmind inline Judge candidate ${side} toggle could not be clicked`)) return false;
+    if (index) {
+      let button = dialog.locator(`.judge-switch button[data-side="${side}"], .judge-switch button[aria-label="${side}"]`).first();
+      if (!await button.count()) {
+        button = dialog.locator('.judge-switch button').filter({ hasText: new RegExp(`^${side}(?:\\b|\\s|·)`) }).first();
+      }
+      if (!await click(button, `Overmind inline Judge candidate ${side} toggle could not be clicked`)) return false;
+    }
     const issue = await until(Date.now() + timeoutMs,
       () => page.evaluate(inspectJudge, { selector: JUDGE, side }));
     if (issue) return reject(issue);
