@@ -1,7 +1,7 @@
 {
   "schema": "evoke.surfaces/v1",
   "surfaces": [
-    {"id":"verdict-app","journey":"verdict-open-queue","url":"https://overmind.mistystep.io/verdict/app","health":"/verdict/healthz","readySelector":"main","auth":"cloudflare-access","accessScopedPaths":["/verdict/","/app/","/api/"],"accessScopedAssets":["/verdict/"],"minLandmarkText":1,"minLandmarkChildren":1},
+    {"id":"verdict-app","journey":"verdict-open-queue","url":"https://overmind.mistystep.io/app","health":"/verdict/healthz","readySelector":"main","auth":"cloudflare-access","accessScopedPaths":["/verdict/","/app/","/api/","/"],"accessScopedAssets":["/verdict/","/app.js","/judge.js","/app.css","/client-error.js","/theme-init.js","/icon.svg","/apple-touch-icon.png","/manifest.webmanifest","/fonts/"],"minLandmarkText":1,"minLandmarkChildren":1},
     {"id":"overmind-app","journey":"overmind-cockpit","url":"https://overmind.mistystep.io/","health":"/api/health","readySelector":"main","auth":"cloudflare-access","accessScopedPaths":["/","/api/"]},
     {"id":"upkeep-app","url":"https://upkeep.mistystep.io/","health":"/healthz","readySelector":"main","publicNavSelector":"header nav a","auth":"cloudflare-access","accessScopedPaths":["/","/api/","/healthz"],"accessScopedAssets":["/app.mjs","/style.css","/mark.svg","/fonts/fonts.css","/fonts/font-0.woff2","/fonts/font-1.woff2","/fonts/font-2.woff2","/fonts/font-3.woff2"],"minLandmarkText":1,"minLandmarkChildren":1,"minLandmarkHeight":1},
     {"id":"scry-public","url":"https://scry.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public"},

@@ -19,7 +19,9 @@ test('canonical registry holds the active surfaces and a full sweep checks both 
     'spellbook-public', 'auth-public', 'mistystep-public',
   ]);
   const verdict = surfaces.find(({ id }) => id === 'verdict-app');
-  assert.deepEqual(verdict.accessScopedPaths, ['/verdict/', '/app/', '/api/']);
+  assert.equal(verdict.url, 'https://overmind.mistystep.io/app');
+  assert.equal(verdict.auth, 'cloudflare-access');
+  assert.deepEqual(verdict.accessScopedPaths, ['/verdict/', '/app/', '/api/', '/']);
   assert.equal(verdict.journey, 'verdict-open-queue');
   assert.equal(verdict.health, '/verdict/healthz');
   assert.equal(surfaces.find(({ id }) => id === 'evoke-api').apiOnly, true);
@@ -103,7 +105,8 @@ test('authenticated routing removes HTTP/2 pseudo-headers before fetching', asyn
 test('authenticated routing sends Access headers only to scoped API media and allowed request types', async () => {
   const url = 'https://overmind.example/app';
   const auth = { 'cf-access-client-id': CLIENT_ID, 'cf-access-client-secret': CLIENT_SECRET };
-  const surface = { url, auth: 'cloudflare-access', accessScopedPaths: ['/app', '/api/'] };
+  const surface = { url, auth: 'cloudflare-access', accessScopedPaths: ['/app', '/api/'],
+    accessScopedAssets: ['/manifest.webmanifest'] };
   let handler;
   await installRouting({ route: async (_pattern, routeHandler) => { handler = routeHandler; } },
     surface, auth, (_kind, message) => assert.fail(message));
@@ -111,6 +114,8 @@ test('authenticated routing sends Access headers only to scoped API media and al
   for (const [path, resourceType, expected] of [
     ['/api/cockpit/media/foo/bar.png', 'image', auth],
     ['/api/cockpit/media/foo/bar.mp4', 'media', auth],
+    ['/manifest.webmanifest', 'manifest', auth],
+    ['/other.webmanifest', 'manifest', undefined],
     ['/app-kit.js', 'script', undefined],
     ['/media/landing/hero.webp', 'image', undefined],
     ['/api/not-a-script.js', 'script', undefined],
@@ -393,7 +398,18 @@ test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pil
     ['http', '', '', 'HTTP 404 /api/media/http'],
     ['initiative-clean', '', ''],
     ['initiative-broken', '', '', 'broken media'],
+    ['native-clean', '', ''],
+    ['native-text-first', '', ''],
+    ['native-live-code', '', ''],
+    ['native-broken', '', '', 'broken media'],
+    ['native-pills', '', '<div aria-label="Critique tags"><button>Brand fit</button></div>', 'Critique tags'],
+    ['native-bad-image', '', '<img width="40" height="40" src="/broken-icon">', 'Visible image failed to decode'],
+    ['native-overflow', '', '<div style="width: 200vw">Wide Judge content</div>', 'Horizontal overflow'],
+    ['native-verdict-http', '', '', 'HTTP 404 /api/verdict/media/'],
+    ['native-cockpit-http', '', '', 'HTTP 404 /api/cockpit/verdict/media/'],
   ];
+  const mediaPath = (mode) => mode === 'native-cockpit-http' ? '/api/cockpit/verdict/media'
+    : mode.startsWith('native-') ? '/api/verdict/media' : '/api/media';
   let fixture = cases[0];
   const server = createServer((req, res) => {
     const authorized = req.headers['cf-access-client-id'] === CLIENT_ID
@@ -401,6 +417,8 @@ test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pil
     requests.push([req.method, req.url, authorized]);
     const [mode, queue, judge] = fixture;
     const focused = mode.startsWith('initiative-');
+    const native = mode.startsWith('native-');
+    const nativeTextFirst = mode === 'native-text-first';
     const textDeck = focused ? initiative + 'copy' : duel + 'text';
     const visualDeck = focused ? initiative + 'default' : duel + 'visual';
     if (req.url === '/healthz' || req.url === '/verdict/healthz') {
@@ -409,27 +427,64 @@ test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pil
     if (req.url === '/verdict/app') {
       return authorized ? res.writeHead(308, { location: '/app' }).end() : res.writeHead(403).end();
     }
-    if (req.url.startsWith('/api/media/')) {
+    if (req.url === '/app.js') {
+      return res.writeHead(authorized ? 200 : 403, { 'content-type': 'text/javascript' }).end('import "/judge.js";');
+    }
+    if (req.url === '/judge.js') {
+      return res.writeHead(authorized ? 200 : 403, { 'content-type': 'text/javascript' }).end('');
+    }
+    if (req.url === '/broken-icon') {
+      return res.writeHead(200, { 'content-type': 'image/svg+xml' }).end('invalid SVG');
+    }
+    if (req.url === '/live-preview') {
+      return res.writeHead(200, { 'content-type': 'text/html' }).end(svg(false));
+    }
+    if (req.url.startsWith(mediaPath(mode) + '/')) {
       const body = mode.endsWith('broken') && req.url.endsWith('/right') ? 'invalid SVG' : svg(req.url.endsWith('/right'));
-      return res.writeHead(mode === 'http' ? 404 : 200, { 'content-type': 'image/svg+xml' }).end(body);
+      return res.writeHead(mode.endsWith('http') ? 404 : 200, { 'content-type': 'image/svg+xml' }).end(body);
     }
     const asyncClick = mode === 'async'
       ? ' onclick="event.preventDefault(); const a = this; setTimeout(() => location.href = a.href, 95)"' : '';
     const card = (id) => `<article data-deck="duel/${id}"><a class="deck-link" href="${duel}${id}"${asyncClick}>Open ${id} duel</a></article>`;
+    const nativeCard = (path, label) => `<li class="deck-card"><a href="${path}">${label}</a></li>`;
     const cards = focused
       ? `<article class="deck-card" data-deck="mirari-landing/copy"><a href="${textDeck}">Judge copy →</a></article>
          <article class="deck-card" data-deck="mirari-landing/default"><a class="deck-link" href="${visualDeck}">Judge →</a></article>`
-      : card('text') + card('visual');
-    const image = (side) => `<article data-side="${side}"><img width="160" height="100" src="/api/media/${mode}/${side}" alt="${side} design"></article>`;
-    const stage = req.url === textDeck
-      ? '<article data-side="left">Left copy</article><article data-side="right">Right copy</article>'
+      : native ? `<ul>${nativeTextFirst ? nativeCard(textDeck, 'Judge copy →') : ''}${nativeCard(visualDeck, 'Judge visuals →')}</ul>`
+        : card('text') + card('visual');
+    const image = (side) => `<article data-side="${side}"><img width="160" height="100" src="${mediaPath(mode)}/${mode}/${side}" alt="${side} design"></article>`;
+    const textStage = '<article data-side="left">Left copy</article><article data-side="right">Right copy</article>';
+    const visualStage = mode === 'native-live-code'
+      ? '<iframe title="Candidate live preview" sandbox="allow-scripts" src="/live-preview"></iframe>'
       : image('left') + image('right');
+    const stage = req.url === textDeck ? textStage : visualStage;
     const page = req.url === '/app'
       ? `<section class="queue" aria-busy="true">Loading your decks…</section><script>
           setTimeout(() => { document.querySelector('.queue').outerHTML = ${JSON.stringify(queue + cards)}; }, 250);
         </script>`
       : `<section class="judge"><h1>Which design works better?</h1><div id="stage">${stage}</div>${req.url === visualDeck ? judge : ''}</section>`;
-    res.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><meta name="viewport" content="width=device-width"><main style="min-height:180px">${page}</main>`);
+    const overlay = native && req.url === '/app'
+      ? `<script type="module" src="/app.js"></script>
+         <dialog class="judge" style="position:fixed;inset:0;box-sizing:border-box;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;overflow:hidden"></dialog>
+         <script>
+           const dialog = document.querySelector('dialog');
+           let textDeckClosed = false;
+           dialog.addEventListener('close', () => { textDeckClosed = true; });
+           document.querySelector('main').addEventListener('click', (event) => {
+             const link = event.target.closest('a');
+             if (!link) return;
+             event.preventDefault();
+             if (link.pathname === ${JSON.stringify(textDeck)}) {
+               dialog.innerHTML = ${JSON.stringify(`<div class="judge-stage">${textStage}</div>`)};
+             } else {
+               if (${nativeTextFirst} && !textDeckClosed) return;
+               dialog.innerHTML = ${JSON.stringify(`<div class="judge-stage">${visualStage}</div>${judge}`)};
+             }
+             dialog.showModal();
+           });
+         </script>` : '';
+    res.writeHead(200, { 'content-type': 'text/html' }).end(
+      `<!doctype html><meta name="viewport" content="width=device-width"><main style="min-height:180px">${page}</main>${overlay}`);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => Promise.all([new Promise((resolve) => server.close(resolve)), rm(dir, { recursive: true, force: true })]));
@@ -441,37 +496,43 @@ test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pil
     await t.test(mode, async () => {
       requests.length = 0;
       const focused = mode.startsWith('initiative-');
-      const registered = mode === 'clean' || mode === 'result' || focused;
-      const args = registered ? ['--surface', 'verdict-app', '--url', new URL('/verdict/app', url).href, '--auth', 'cloudflare-access']
+      const native = mode.startsWith('native-');
+      const registered = mode === 'clean' || mode === 'result' || focused || native;
+      const mobile = mode === 'clean' || mode === 'native-clean';
+      const args = registered ? ['--surface', 'verdict-app', '--url', native ? url : new URL('/verdict/app', url).href, '--auth', 'cloudflare-access']
         : ['--url', url, '--journey', 'verdict-open-queue'];
       const run = await runCli(['verify-live', ...args, '--json', '--out', join(dir, mode),
-        ...(mode === 'clean' ? ['--mobile'] : [])], env);
+        ...(mobile ? ['--mobile'] : [])], env);
       assert.equal(run.code, diagnostic ? 2 : 0, run.stdout + run.stderr);
       const report = run.json;
       assert.equal(report.overall_status, diagnostic ? 'OPEN_RED' : 'PASS');
       if (registered) {
-        for (const path of ['/verdict/healthz', '/verdict/app', '/app']) {
+        for (const path of ['/verdict/healthz', '/app', ...(native ? ['/app.js', '/judge.js'] : ['/verdict/app'])]) {
           assert.ok(requests.some(([, actual, authorized]) => path === actual && authorized), path);
         }
       }
       const failures = report.results[0].failures.map(({ message }) => message).join('\n');
       if (diagnostic) assert.ok(failures.includes(diagnostic), failures);
+      if (mode.endsWith('http')) assert.ok(report.results[0].failures.some(({ kind, message }) =>
+        kind === 'journey-media' && message.includes(diagnostic)), failures);
       if (mode === 'json') assert.match(failures, /runner exitCode JSON[\s\S]*runner exit JSON/);
       if (focused) {
         const judgePaths = requests.map(([, path]) => path).filter((path) => path.startsWith('/app/judge/'));
         assert.deepEqual(judgePaths, [initiative + 'copy', initiative + 'default']);
       }
+      if (native) assert.ok(requests.every(([, path]) => !path.startsWith('/app/judge/')));
       if (!diagnostic) {
         assert.deepEqual(report.results[0].screenshots, registered
-          ? ['verdict-app-desktop.png', ...(mode === 'clean' ? ['verdict-app-mobile.png'] : [])] : ['custom-desktop.png']);
+          ? ['verdict-app-desktop.png', ...(mobile ? ['verdict-app-mobile.png'] : [])] : ['custom-desktop.png']);
         for (const screenshot of report.results[0].screenshots) {
           assert.ok((await readFile(join(dir, mode, screenshot))).length > 0);
         }
-        if (!focused) {
+        if (!focused && !native) {
           assert.ok(requests.some(([, path]) => path === duel + 'text'));
           assert.ok(requests.some(([, path]) => path === duel + 'visual'));
         }
-        assert.ok(requests.some(([, path]) => path === `/api/media/${mode}/right`));
+        const media = mode === 'native-live-code' ? '/live-preview' : `${mediaPath(mode)}/${mode}/right`;
+        assert.ok(requests.some(([, path]) => path === media));
         assert.ok(requests.every(([method]) => method === 'GET'));
       }
     });
