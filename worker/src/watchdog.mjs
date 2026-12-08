@@ -79,7 +79,7 @@ export async function saveWatchdogRun(db, run) {
 }
 
 export async function watchdogStatus(db, now = Date.now()) {
-  const [{ results: latestRuns }, { results: active_incidents }, ...latestBySurface] = await db.batch([
+  const [{ results: latestRuns }, { results: openIncidents }, ...latestBySurface] = await db.batch([
     db.prepare('SELECT * FROM watchdog_runs ORDER BY checked_at DESC, rowid LIMIT 1'),
     db.prepare('SELECT * FROM watchdog_incidents WHERE resolved_at IS NULL ORDER BY first_seen_at, surface_id'),
     ...SURFACES.map(({ id }) => db.prepare(
@@ -88,6 +88,7 @@ export async function watchdogStatus(db, now = Date.now()) {
        ORDER BY checked_at DESC, rowid LIMIT 1`,
     ).bind(`$."${id}"`, `$."${id}"`)),
   ]);
+  const active_incidents = openIncidents.filter(({ surface_id }) => SURFACE_IDS.has(surface_id));
   const [latest] = latestRuns;
   let latest_run = null;
   if (latest) {

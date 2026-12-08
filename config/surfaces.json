@@ -1,13 +1,11 @@
 {
   "schema": "evoke.surfaces/v1",
   "surfaces": [
-    {"id":"verdict-public","url":"https://verdict.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public"},
-    {"id":"verdict-app","journey":"verdict-open-queue","url":"https://verdict.mistystep.io/app","health":"/healthz","readySelector":"main","auth":"cloudflare-access","accessScopedPaths":["/app","/app/","/api/"],"minLandmarkText":1,"minLandmarkChildren":1},
+    {"id":"verdict-app","journey":"verdict-open-queue","url":"https://overmind.mistystep.io/verdict/app","health":"/verdict/healthz","readySelector":"main","auth":"cloudflare-access","accessScopedPaths":["/verdict/","/app/","/api/"],"accessScopedAssets":["/verdict/"],"minLandmarkText":1,"minLandmarkChildren":1},
     {"id":"overmind-app","journey":"overmind-cockpit","url":"https://overmind.mistystep.io/","health":"/api/health","readySelector":"main","auth":"cloudflare-access","accessScopedPaths":["/","/api/"]},
     {"id":"upkeep-app","url":"https://upkeep.mistystep.io/","health":"/healthz","readySelector":"main","publicNavSelector":"header nav a","auth":"cloudflare-access","accessScopedPaths":["/","/api/","/healthz"],"accessScopedAssets":["/app.mjs","/style.css","/mark.svg","/fonts/fonts.css","/fonts/font-0.woff2","/fonts/font-1.woff2","/fonts/font-2.woff2","/fonts/font-3.woff2"],"minLandmarkText":1,"minLandmarkChildren":1,"minLandmarkHeight":1},
     {"id":"scry-public","url":"https://scry.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public"},
-    {"id":"evoke-public","url":"https://evoke.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public"},
-    {"id":"mirari-public","url":"https://mirari.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public"},
+    {"id":"evoke-api","url":"https://overmind.mistystep.io/evoke/healthz","health":"/evoke/healthz","auth":"cloudflare-access","accessScopedPaths":["/evoke/"],"apiOnly":true},
     {"id":"spellbook-public","url":"https://spellbook.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public"},
     {"id":"auth-public","url":"https://auth.mistystep.io/","health":"/healthz","readySelector":"main","auth":"public","extraChecks":[{"path":"/api/auth/.well-known/openid-configuration","json":true}]},
     {"id":"mistystep-public","url":"https://mistystep.io/","readySelector":"main","auth":"public"}

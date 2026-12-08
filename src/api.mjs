@@ -18,20 +18,28 @@ export const isPermanentFailure = (status) =>
   status >= 400 && status < 500 && ![401, 403, 404, 408, 409, 425, 429].includes(status);
 
 /**
- * @param {{url: string, token: string, timeoutMs?: number}} cfg
+ * @param {{url: string, token: string, timeoutMs?: number, accessClientId?: string, accessClientSecret?: string, verdictClientId?: string, verdictClientSecret?: string}} cfg
  * @param {string} method
  * @param {string} path
  * @param {{ json?: unknown, body?: Uint8Array|string, headers?: Record<string,string>, auth?: boolean, redirect?: RequestRedirect }} [opts]
  */
 export async function request(cfg, method, path, opts = {}) {
-  const headers = { accept: 'application/json', ...(opts.headers || {}) };
+  const headers = new Headers({ accept: 'application/json', ...opts.headers });
+  const [clientId, clientSecret] = cfg.accessClientId && cfg.accessClientSecret
+    ? [cfg.accessClientId, cfg.accessClientSecret]
+    : [cfg.verdictClientId, cfg.verdictClientSecret];
+  const hasAccess = Boolean(clientId && clientSecret);
+  if (hasAccess) {
+    headers.set('CF-Access-Client-Id', clientId);
+    headers.set('CF-Access-Client-Secret', clientSecret);
+  }
   if (opts.auth !== false) {
     if (!cfg.token) throw new ApiError('EVOKE_API_TOKEN is not set (env or ~/.config/evoke/evoke.env)', { retryable: false });
-    headers.authorization = `Bearer ${cfg.token}`;
+    headers.set('authorization', `Bearer ${cfg.token}`);
   }
   let body;
   if (opts.json !== undefined) {
-    headers['content-type'] = 'application/json';
+    headers.set('content-type', 'application/json');
     body = JSON.stringify(opts.json);
   } else if (opts.body !== undefined) {
     body = opts.body;
@@ -42,7 +50,7 @@ export async function request(cfg, method, path, opts = {}) {
       method,
       headers,
       body,
-      redirect: opts.redirect,
+      redirect: opts.redirect ?? (hasAccess ? 'error' : undefined),
       signal: AbortSignal.timeout(cfg.timeoutMs || 30_000),
     });
   } catch (err) {

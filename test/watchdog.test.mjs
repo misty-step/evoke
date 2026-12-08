@@ -28,20 +28,20 @@ function tick(step, status, extra = {}) {
     duration_ms: 21, results: [result(status)], ...extra };
 }
 
-test('watchdog records all ten registry surfaces and checks both viewports on a full tick', async (t) => {
+test('watchdog records all eight registry surfaces and requests both browser viewports on a full tick', async (t) => {
   const edge = await startEdge();
   t.after(() => edge.close());
   const cfg = { url: edge.url, token: edge.env.EVOKE_API_TOKEN };
   const opts = parseWatchdogArgs(['run', '--surfaces', 'all', '--record']);
   const { report, exitCode } = await runWatchdog(cfg, opts, {}, { verify: async (_cfg, { surfaces, mobile }) => {
     assert.equal(mobile, true);
-    assert.equal(surfaces.length, 10);
+    assert.equal(surfaces.length, 8);
     return { report: { results: surfaces.map(({ id }) => ({ surface_id: id, status: 'PASS', failures: [] })) } };
   } });
   assert.equal(exitCode, 0);
   assert.equal(report.recorded, true);
   const snapshot = await (await call(edge.env, 'GET', STATUS)).json();
-  assert.equal(Object.keys(snapshot.surfaces).length, 10);
+  assert.equal(Object.keys(snapshot.surfaces).length, 8);
   assert.equal(snapshot.surfaces['upkeep-app'].status, 'PASS');
 });
 
@@ -128,12 +128,12 @@ test('Worker opens only confirmed incidents and requires two consecutive clean t
   assert.equal(reopened.opened_incidents[0].triage_run_id, null);
   const blind = await (await post(tick(8, 'BLIND_CREDENTIAL'))).json();
   assert.equal(blind.opened_incidents[0].kind, 'BLIND_CREDENTIAL');
-  await post(tick(9, 'PASS', { results: [result('PASS', 'evoke-public')] }));
+  await post(tick(9, 'PASS', { results: [result('PASS', 'evoke-api')] }));
   const snapshot = await status();
   assert.equal(snapshot.latest_run.id, 'tick-9');
   assert.equal(snapshot.active_incidents.length, 2);
   assert.equal(snapshot.surfaces[SURFACE].status, 'BLIND_CREDENTIAL');
-  assert.equal(snapshot.surfaces['evoke-public'].status, 'PASS');
+  assert.equal(snapshot.surfaces['evoke-api'].status, 'PASS');
   assert.equal(snapshot.surfaces['scry-public'], null);
   assert.equal(snapshot.stale, true);
 });

@@ -3,9 +3,9 @@
 > evoke runs a command from an exact Git ref on a disposable Boat VM, scrubs every byte that leaves it with one canonical secret scrubber, and files the run in a cloud Record (Cloudflare D1 + FTS5 + R2) that any host can query read-only. One primitive, Event → Rule → Run, turns signed webhooks, clock ticks, and service events into queued runs, using declarative rules (`evoke.yaml`) stored as append-only versions.
 
 Source: https://github.com/misty-step/evoke
-Site: https://evoke.mistystep.io/
-Markdown version of the site: https://evoke.mistystep.io/index.md
-Health: https://evoke.mistystep.io/healthz
+Site: https://overmind.mistystep.io/evoke/
+Markdown version of the site: https://overmind.mistystep.io/evoke/index.md
+Health: https://overmind.mistystep.io/evoke/healthz
 Install: `npm install -g github:misty-step/evoke` (Node 22+. Live checks also require Google Chrome.)
 
 ## Pipeline

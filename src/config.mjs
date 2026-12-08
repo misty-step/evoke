@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 
-export const DEFAULT_URL = 'https://evoke.mistystep.io';
+export const DEFAULT_URL = 'https://overmind.mistystep.io/evoke';
 
 export function configDir(env = process.env) {
   return env.EVOKE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'evoke');
@@ -41,7 +41,11 @@ export function loadConfig(env = process.env) {
     file = {};
   }
   const get = (k, d) => (env[k] != null && env[k] !== '' ? env[k] : file[k] != null && file[k] !== '' ? file[k] : d);
+  const access = (suffix) => env[`CF_ACCESS_${suffix}`] || env[`OVERMIND_ACCESS_${suffix}`]
+    || file[`CF_ACCESS_${suffix}`] || file[`OVERMIND_ACCESS_${suffix}`] || '';
   return {
+    accessClientId: access('CLIENT_ID'),
+    accessClientSecret: access('CLIENT_SECRET'),
     url: get('EVOKE_URL', DEFAULT_URL).replace(/\/+$/, ''),
     token: get('EVOKE_API_TOKEN', ''),
     gitBase: get('EVOKE_GIT_BASE', 'https://github.com').replace(/\/+$/, ''),

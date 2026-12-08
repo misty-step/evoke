@@ -84,7 +84,7 @@ test('--dry-run prints a valid plist and the plan, changes nothing, and never ec
   assertAgent(extractPlist(r.stdout));
   assert.match(r.stdout, /\[dry-run\] no changes will be made/);
   assert.match(r.stdout, new RegExp(`link ${join(home, '.local', 'bin', 'evoke')} -> ${CHECKOUT_BIN}`));
-  assert.match(r.stdout, /write .*evoke\.env \(mode 0600\) with EVOKE_URL=https:\/\/evoke\.mistystep\.io and EVOKE_API_TOKEN=<hidden>/);
+  assert.match(r.stdout, /write .*evoke\.env \(mode 0600\) with EVOKE_URL=https:\/\/overmind\.mistystep\.io\/evoke and EVOKE_API_TOKEN=<hidden>/);
   assert.match(r.stdout, /launchctl bootout gui\/\d+\/io\.mistystep\.evoke-sync/);
   assert.match(r.stdout, /launchctl bootstrap gui\/\d+ .*io\.mistystep\.evoke-sync\.plist/);
   assert.ok(!`${r.stdout}${r.stderr}`.includes(TOKEN), 'token never printed');

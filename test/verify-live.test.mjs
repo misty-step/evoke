@@ -11,16 +11,20 @@ import { CLIENT_ID, CLIENT_SECRET, RELEASE, startLiveSite } from './helpers/live
 import { inspectLandmark, installRouting, parseVerifyLiveArgs } from '../src/verify-live.mjs';
 import { verdictContentCounts, verifyVerdictJourney } from '../src/verdict-journey.mjs';
 
-test('canonical registry holds all ten surfaces and a full sweep checks both viewports', () => {
+test('canonical registry holds the active surfaces and a full sweep checks both viewports', () => {
   const { surfaces, mobile } = parseVerifyLiveArgs(['--all']);
   assert.equal(mobile, true);
   assert.deepEqual(surfaces.map(({ id }) => id), [
-    'verdict-public', 'verdict-app', 'overmind-app', 'upkeep-app', 'scry-public', 'evoke-public',
-    'mirari-public', 'spellbook-public', 'auth-public', 'mistystep-public',
+    'verdict-app', 'overmind-app', 'upkeep-app', 'scry-public', 'evoke-api',
+    'spellbook-public', 'auth-public', 'mistystep-public',
   ]);
-  assert.deepEqual(surfaces[1].accessScopedPaths, ['/app', '/app/', '/api/']);
-  assert.equal(surfaces[1].journey, 'verdict-open-queue');
-  assert.equal(surfaces[8].extraChecks[0].path, '/api/auth/.well-known/openid-configuration');
+  const verdict = surfaces.find(({ id }) => id === 'verdict-app');
+  assert.deepEqual(verdict.accessScopedPaths, ['/verdict/', '/app/', '/api/']);
+  assert.equal(verdict.journey, 'verdict-open-queue');
+  assert.equal(verdict.health, '/verdict/healthz');
+  assert.equal(surfaces.find(({ id }) => id === 'evoke-api').apiOnly, true);
+  assert.equal(surfaces.find(({ id }) => id === 'auth-public').extraChecks[0].path,
+    '/api/auth/.well-known/openid-configuration');
   assert.throws(() => parseVerifyLiveArgs(['--all', '--url', 'http://localhost']), /cannot be combined/);
 });
 
@@ -33,6 +37,44 @@ test('verify-live validates journeys and keeps registered checks on URL override
   assert.deepEqual(override, {
     ...parseVerifyLiveArgs(['--surface', 'verdict-app']).surfaces[0], url, auth: 'public',
   });
+});
+
+test('Evoke authenticates the mounted health probe and SQL endpoint', async (t) => {
+  const paths = [];
+  const server = createServer((req, res) => {
+    paths.push(req.url);
+    if (req.headers['cf-access-client-id'] !== CLIENT_ID || req.headers['cf-access-client-secret'] !== CLIENT_SECRET) {
+      return res.writeHead(403).end();
+    }
+    if (req.url === '/evoke/v1/sql' && req.headers.authorization !== 'Bearer record-token') {
+      return res.writeHead(401).end();
+    }
+    return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(
+      req.url === '/evoke/v1/sql' ? { columns: ['value'], rows: [{ value: 1 }], row_count: 1 } : { release: RELEASE },
+    ));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const env = isolatedEnv({
+    CF_ACCESS_CLIENT_ID: CLIENT_ID, CF_ACCESS_CLIENT_SECRET: CLIENT_SECRET,
+    OVERMIND_ACCESS_CLIENT_ID: CLIENT_ID, OVERMIND_ACCESS_CLIENT_SECRET: CLIENT_SECRET,
+    EVOKE_URL: `http://127.0.0.1:${server.address().port}/evoke`,
+    EVOKE_API_TOKEN: 'record-token',
+    EVOKE_CHROME_EXECUTABLE: '/nonexistent/chrome',
+  });
+  t.after(() => Promise.all([
+    new Promise((resolve) => server.close(resolve)),
+    rm(join(env.EVOKE_STATE_DIR, '..'), { recursive: true, force: true }),
+  ]));
+  const url = `${env.EVOKE_URL}/healthz`;
+  const result = await runCli(['verify-live', '--surface', 'evoke-api', '--url', url,
+    '--auth', 'cloudflare-access', '--expect-release', RELEASE, '--mobile', '--json'], env);
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  assert.deepEqual(result.json.results[0].screenshots, []);
+  const sql = await runCli(['sql', 'SELECT 1 AS value', '--json'],
+    { ...env, CF_ACCESS_CLIENT_ID: '', CF_ACCESS_CLIENT_SECRET: '' });
+  assert.equal(sql.code, 0, sql.stdout + sql.stderr);
+  assert.deepEqual(sql.json.rows, [{ value: 1 }]);
+  assert.deepEqual(paths, ['/evoke/healthz', '/evoke/v1/sql']);
 });
 
 test('authenticated routing removes HTTP/2 pseudo-headers before fetching', async () => {
@@ -354,13 +396,18 @@ test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pil
   ];
   let fixture = cases[0];
   const server = createServer((req, res) => {
-    requests.push([req.method, req.url]);
+    const authorized = req.headers['cf-access-client-id'] === CLIENT_ID
+      && req.headers['cf-access-client-secret'] === CLIENT_SECRET;
+    requests.push([req.method, req.url, authorized]);
     const [mode, queue, judge] = fixture;
     const focused = mode.startsWith('initiative-');
     const textDeck = focused ? initiative + 'copy' : duel + 'text';
     const visualDeck = focused ? initiative + 'default' : duel + 'visual';
-    if (req.url === '/healthz') {
+    if (req.url === '/healthz' || req.url === '/verdict/healthz') {
       return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, release: RELEASE }));
+    }
+    if (req.url === '/verdict/app') {
+      return authorized ? res.writeHead(308, { location: '/app' }).end() : res.writeHead(403).end();
     }
     if (req.url.startsWith('/api/media/')) {
       const body = mode.endsWith('broken') && req.url.endsWith('/right') ? 'invalid SVG' : svg(req.url.endsWith('/right'));
@@ -387,7 +434,7 @@ test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pil
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => Promise.all([new Promise((resolve) => server.close(resolve)), rm(dir, { recursive: true, force: true })]));
   const url = `http://127.0.0.1:${server.address().port}/app`;
-  const env = isolatedEnv();
+  const env = isolatedEnv({ CF_ACCESS_CLIENT_ID: CLIENT_ID, CF_ACCESS_CLIENT_SECRET: CLIENT_SECRET });
   for (const scenario of cases) {
     fixture = scenario;
     const [mode, , , diagnostic] = scenario;
@@ -395,13 +442,18 @@ test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pil
       requests.length = 0;
       const focused = mode.startsWith('initiative-');
       const registered = mode === 'clean' || mode === 'result' || focused;
-      const args = registered ? ['--surface', 'verdict-app', '--url', url]
+      const args = registered ? ['--surface', 'verdict-app', '--url', new URL('/verdict/app', url).href, '--auth', 'cloudflare-access']
         : ['--url', url, '--journey', 'verdict-open-queue'];
       const run = await runCli(['verify-live', ...args, '--json', '--out', join(dir, mode),
         ...(mode === 'clean' ? ['--mobile'] : [])], env);
       assert.equal(run.code, diagnostic ? 2 : 0, run.stdout + run.stderr);
       const report = run.json;
       assert.equal(report.overall_status, diagnostic ? 'OPEN_RED' : 'PASS');
+      if (registered) {
+        for (const path of ['/verdict/healthz', '/verdict/app', '/app']) {
+          assert.ok(requests.some(([, actual, authorized]) => path === actual && authorized), path);
+        }
+      }
       const failures = report.results[0].failures.map(({ message }) => message).join('\n');
       if (diagnostic) assert.ok(failures.includes(diagnostic), failures);
       if (mode === 'json') assert.match(failures, /runner exitCode JSON[\s\S]*runner exit JSON/);
