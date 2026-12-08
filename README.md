@@ -4,7 +4,7 @@ Self-recording execution, a universal cloud Record, an edge event bus with one `
 
 **Run from a ref. Record what it proves.** evoke boots a disposable VM at an exact commit, scrubs every byte that leaves it, and files the run in one cloud Record you can query from anywhere.
 
-Site: <https://evoke.mistystep.io/> · Machine-readable: [`site/llms.txt`](site/llms.txt), [`site/index.md`](site/index.md)
+Site: <https://overmind.mistystep.io/evoke/> · Machine-readable: [`site/llms.txt`](site/llms.txt), [`site/index.md`](site/index.md)
 
 Read the product promises in [Evoke's intent](intent/overview.md) or render them with `mirari view`.
 
@@ -21,7 +21,8 @@ Configuration comes from the environment, or from `~/.config/evoke/evoke.env` (k
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `EVOKE_URL` | `https://evoke.mistystep.io` | Edge API base URL |
+| `EVOKE_URL` | `https://overmind.mistystep.io/evoke` | Edge API base URL |
+| `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | unset | Overmind Cloudflare Access service token. Also accepts the `OVERMIND_ACCESS_` prefix. |
 | `EVOKE_API_TOKEN` | (none) | Bearer token for `/v1/*`. Never injected into VMs. |
 | `EVOKE_GIT_BASE` | `https://github.com` | Where `owner/repo` resolves |
 | `EVOKE_BOAT_BIN` | `boat` | Boat CLI binary |
@@ -331,11 +332,11 @@ evoke verify-live --all --json
 evoke watchdog run --surfaces all --record --json
 ```
 
-`npm run deploy` preflights Chrome, deploys Evoke with the current Git SHA, then requires `verify-live` to pass on `evoke-public` at desktop and mobile widths. Use the same post-deploy step in each surface's deployment job and require its exit status before marking a release successful. The gate runs after the deployment reaches production.
+`npm run deploy` deploys Evoke with the current Git SHA, then requires `verify-live` to pass on the `evoke-api` health endpoint through Overmind. Use the same post-deploy step in each surface's deployment job and require its exit status before marking a release successful. The gate runs after the deployment reaches production.
 
-The verifier sweeps all ten surfaces in [config/surfaces.json](config/surfaces.json) when run without a target. A single target uses the desktop viewport by default. `--mobile` adds a 390×844 mobile viewport. Configured health checks require HTTP 200. `--expect-release` also requires the health JSON's `release` field to equal the SHA. A custom URL uses `/healthz` when an expected release is supplied. The report and PNGs are saved under `--out`, or in a per-run directory under `EVOKE_OUT` or Evoke's state directory. `--record` also files evidence in the Record.
+The verifier sweeps all surfaces in [config/surfaces.json](config/surfaces.json) when run without a target. A browser target uses the desktop viewport by default. The `evoke-api` target checks health JSON without opening Chrome. `--mobile` adds a 390×844 mobile viewport. Configured health checks require HTTP 200. `--expect-release` also requires the health JSON's `release` field to equal the SHA. A custom URL uses `/healthz` when an expected release is supplied. The report and PNGs are saved under `--out`, or in a per-run directory under `EVOKE_OUT` or Evoke's state directory. `--record` also files evidence in the Record.
 
-Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` on the verify runner for protected surfaces. The `ARTIFACTS_ACCESS_CLIENT_ID` and `ARTIFACTS_ACCESS_CLIENT_SECRET` pair is also accepted. Use only a service token scoped to the production surfaces. Google Chrome is discovered by channel, or through `EVOKE_CHROME_EXECUTABLE` for a custom installation. Set `EVOKE_CHROME_HEADED=1` for local walkthroughs. Exit codes are `0` for a pass, `2` for an application failure, `3` for missing or denied Access credentials, and `4` for a runner or evidence error.
+Set `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` on the verify runner for protected surfaces. Overmind surfaces also accept the `OVERMIND_ACCESS_` prefix. The `ARTIFACTS_ACCESS_CLIENT_ID` and `ARTIFACTS_ACCESS_CLIENT_SECRET` pair is also accepted. Use only a service token scoped to the production surfaces. Google Chrome is discovered by channel, or through `EVOKE_CHROME_EXECUTABLE` for a custom installation. Set `EVOKE_CHROME_HEADED=1` for local walkthroughs. Exit codes are `0` for a pass, `2` for an application failure, `3` for missing or denied Access credentials, and `4` for a runner or evidence error.
 
 `upkeep-app` uses `UPKEEP_ACCESS_CLIENT_ID` and `UPKEEP_ACCESS_CLIENT_SECRET` when both are set. Otherwise it uses the complete `OVERMIND_ACCESS_CLIENT_ID` and `OVERMIND_ACCESS_CLIENT_SECRET` pair. Its boot check requires rendered tabs and settled same-origin requests. Upkeep's boot assets are also behind Access, so the verifier authenticates the exact asset paths in the registry.
 
@@ -405,7 +406,7 @@ evoke sql "SELECT ref_id FROM record_fts WHERE record_fts MATCH 'sqlite' AND kin
 
 ## The edge Worker and the Record
 
-[`worker/`](worker/) is one Cloudflare Worker (`evoke.mistystep.io`) with D1 (`evoke-record`), R2 (`evoke-blobs`), static assets from [`site/`](site/), and three crons.
+[`worker/`](worker/) is a Cloudflare Worker mounted at `/evoke/` on Overmind with D1 (`evoke-record`), R2 (`evoke-blobs`), static assets from [`site/`](site/), and scheduled triggers.
 
 | Route | Auth | |
 | --- | --- | --- |

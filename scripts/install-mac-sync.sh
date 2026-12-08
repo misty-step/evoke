@@ -132,7 +132,7 @@ ensure_env_file() {
     return
   fi
   local token="${EVOKE_API_TOKEN:-}"
-  local url="${EVOKE_URL:-https://evoke.mistystep.io}"
+  local url="${EVOKE_URL:-https://overmind.mistystep.io/evoke}"
   if [ -z "$token" ] && [ "$MODE" != "dry-run" ] && [ "${EVOKE_SYNC_NO_PROMPT:-}" != "1" ] && { : </dev/tty; } 2>/dev/null; then
     printf 'EVOKE_API_TOKEN (input hidden): ' >/dev/tty
     IFS= read -rs token </dev/tty || token=""

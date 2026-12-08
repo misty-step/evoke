@@ -15,6 +15,7 @@ const BRAUN_GALLERY = {
   title: '.deck-title', previews: '.deck-card:not(.is-lastgood *) img',
 };
 const JUDGE = 'dialog.judge[open]';
+const candidateButton = (side) => `.judge-switch button[data-side="${side}"], .judge-switch button[aria-label="${side}"]`;
 
 export function isCockpitResponse(response, origin) {
   const url = new URL(response.url());
@@ -65,7 +66,7 @@ function judgeTrigger(page, { scope, cards, title }, name) {
     .getByRole('button', { name, exact: true }).first();
 }
 
-function inspectJudge({ selector, side }) {
+function inspectJudge({ selector, side, button }) {
   const dialog = document.querySelector(selector);
   const stage = dialog?.querySelector('.judge-stage');
   if (!stage?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
@@ -81,7 +82,7 @@ function inspectJudge({ selector, side }) {
   }
   const layer = stage.querySelector(`.judge-layer[data-side="${side}"][data-active="true"]`);
   if (!layer || stage.querySelectorAll('.judge-layer[data-active="true"]').length !== 1
-      || dialog.querySelector(`.judge-switch button[data-side="${side}"], .judge-switch button[aria-label="${side}"]`)?.getAttribute('aria-pressed') !== 'true') {
+      || dialog.querySelector(button)?.getAttribute('aria-pressed') !== 'true') {
     return `Overmind inline Judge did not activate candidate ${side}`;
   }
   const media = [...layer.querySelectorAll('img, video')].filter((el) =>
@@ -187,15 +188,10 @@ export async function runOvermindCockpitJourney(page, {
   if (!await click(trigger, 'Overmind Judge inline trigger could not be clicked')) return false;
   const dialog = page.locator(JUDGE);
   for (const [index, side] of ['A', 'B', 'A'].entries()) {
-    if (index) {
-      let button = dialog.locator(`.judge-switch button[data-side="${side}"], .judge-switch button[aria-label="${side}"]`).first();
-      if (!await button.count()) {
-        button = dialog.locator('.judge-switch button').filter({ hasText: new RegExp(`^${side}(?:\\b|\\s|·)`) }).first();
-      }
-      if (!await click(button, `Overmind inline Judge candidate ${side} toggle could not be clicked`)) return false;
-    }
+    const button = candidateButton(side);
+    if (index && !await click(dialog.locator(button), `Overmind inline Judge candidate ${side} toggle could not be clicked`)) return false;
     const issue = await until(Date.now() + timeoutMs,
-      () => page.evaluate(inspectJudge, { selector: JUDGE, side }));
+      () => page.evaluate(inspectJudge, { selector: JUDGE, side, button }));
     if (issue) return reject(issue);
   }
   return true;

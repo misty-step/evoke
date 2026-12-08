@@ -71,6 +71,7 @@ export function parseVerifyLiveArgs(args) {
     });
     opts.surfaces = [known ? {
       ...known, url: url.href,
+      ...(known.apiOnly ? { health: url.pathname, accessScopedPaths: [url.pathname] } : {}),
       auth: new URL(known.url).origin === url.origin ? known.auth : 'public',
     } : {
       id: 'custom', url: url.href, readySelector: 'main', auth: 'public',
@@ -96,7 +97,9 @@ export function parseVerifyLiveArgs(args) {
 
 function credentials(surface, env) {
   if (surface.auth !== 'cloudflare-access') return null;
-  const prefixes = surface.id === 'upkeep-app' ? UPKEEP_ACCESS : DEFAULT_ACCESS;
+  const prefixes = surface.id === 'upkeep-app' ? UPKEEP_ACCESS
+    : new URL(surface.url).hostname === 'overmind.mistystep.io' ? ['CF_ACCESS', 'OVERMIND_ACCESS', 'ARTIFACTS_ACCESS']
+      : DEFAULT_ACCESS;
   for (const prefix of prefixes) {
     const [id, secret] = ACCESS_SUFFIXES.map((suffix) => env[`${prefix}_${suffix}`]);
     if (id && secret) {
@@ -141,13 +144,17 @@ function scopedHeaders(surface, headers, url, resourceType) {
   if (!headers || surface.auth !== 'cloudflare-access') return undefined;
   const { pathname, origin } = new URL(url);
   if (origin !== new URL(surface.url).origin) return undefined;
-  if (ACCESS_ASSET_TYPES.includes(resourceType) && surface.accessScopedAssets?.includes(pathname)) return headers;
+  if (ACCESS_ASSET_TYPES.includes(resourceType) && scopeIncludes(surface.accessScopedAssets, pathname)) return headers;
   const isApi = pathname.startsWith('/api/');
   const isApiMedia = isApi && ['image', 'media'].includes(resourceType);
   if (!isApiMedia && ASSET_PATH.test(pathname)) return undefined;
   if (!['document', 'probe'].includes(resourceType) && !isApiMedia && !(isApi && ['xhr', 'fetch'].includes(resourceType))) return undefined;
-  return surface.accessScopedPaths.some((path) => path === pathname || (path !== '/' && path.endsWith('/') && pathname.startsWith(path)))
-    ? headers : undefined;
+  return scopeIncludes(surface.accessScopedPaths, pathname) ? headers : undefined;
+}
+
+function scopeIncludes(paths, pathname) {
+  return paths?.some((path) => path === pathname ||
+    (path !== '/' && path.endsWith('/') && (pathname === path.slice(0, -1) || pathname.startsWith(path))));
 }
 
 function authDenied(status, requestedToken) {
@@ -258,7 +265,7 @@ function watchNetwork(page, surface, headers, add, clean) {
     const denied = authDenied(response.status(), scopedHeaders(surface, headers, request.url(), request.resourceType()));
     if (journeyMedia && response.status() >= 400) {
       add('journey-media', `HTTP ${response.status()} ${diagnosticPath(request)} (${request.resourceType()})`);
-    } else if (denied || ((request.resourceType() === 'document' || api || surface.accessScopedAssets?.includes(pathname))
+    } else if (denied || ((request.resourceType() === 'document' || api || scopeIncludes(surface.accessScopedAssets, pathname))
       && redirect && accessLogin(target, request.url()))) {
       add('access', `Access rejected ${diagnosticPath(request)} (HTTP ${response.status()})`, 'BLIND_CREDENTIAL');
     } else if (response.status() >= 400) {
@@ -295,10 +302,22 @@ export async function installRouting(page, surface, headers, add, isClosing = ()
       const requestHeaders = Object.fromEntries(
         Object.entries(await request.allHeaders()).filter(([name]) => !name.startsWith(':')),
       );
-      response = await route.fetch({
+      const options = {
         headers: { ...requestHeaders, ...auth },
         maxRedirects: 0, maxRetries: 0, timeout: TIMEOUT - 1_000,
-      });
+      };
+      response = await route.fetch(options);
+      // Playwright routes only the first hop of a navigation. The Verdict mount
+      // redirects the queue to /app, which also needs the service token.
+      if (surface.journey === VERDICT_JOURNEY && request.resourceType() === 'document'
+          && request.method() === 'GET' && response.status() === 308) {
+        const location = response.headers().location;
+        const target = location && URL.parse(location, request.url());
+        if (target?.pathname === '/app' && scopedHeaders(surface, headers, target.href, 'document')) {
+          await response.dispose();
+          response = await route.fetch({ ...options, url: target.href });
+        }
+      }
       await route.fulfill({ response });
     } catch (err) {
       if (isClosing() || page.isClosed() || /Target .* closed|already handled|aborted|disposed/i.test(err?.message)) return;
@@ -485,12 +504,12 @@ async function checkSurface(browser, surface, opts, out, headers, clean) {
   if (requiresAccess && !headers) add('access', 'Cloudflare Access service token is missing or incomplete', 'BLIND_CREDENTIAL');
   if (opts.expectRelease && !surface.health) add('health', 'Expected release cannot be verified without a health endpoint');
   const checks = [
-    ...(surface.health ? [{ path: surface.health, kind: 'health', release: opts.expectRelease }] : []),
+    ...(surface.health ? [{ path: surface.health, kind: 'health', release: opts.expectRelease, json: surface.apiOnly }] : []),
     ...(surface.extraChecks ?? []).map((check) => ({ ...check, kind: 'extra' })),
   ];
   await Promise.all([
     ...checks.map((check) => probeEndpoint(surface, check, headers, add)),
-    ...(opts.mobile ? VIEWPORTS : VIEWPORTS.slice(0, 1)).map(async (viewport) => {
+    ...(surface.apiOnly ? [] : opts.mobile ? VIEWPORTS : VIEWPORTS.slice(0, 1)).map(async (viewport) => {
       if (!browser) return;
       try {
         const screenshot = await visit(browser, surface, viewport, requiresAccess ? headers : null, out, add, clean);
@@ -500,10 +519,11 @@ async function checkSurface(browser, surface, opts, out, headers, clean) {
       }
     }),
   ]);
-  if (!browser) add('browser', 'Google Chrome could not start', 'RUNNER_ERROR');
+  const browserFailed = !surface.apiOnly && !browser;
+  if (browserFailed) add('browser', 'Google Chrome could not start', 'RUNNER_ERROR');
   // Authentication failures make browser symptoms from the denied session inconclusive.
   // Independent health and extra-endpoint failures remain visible in the report.
-  const status = !browser ? 'RUNNER_ERROR' : statuses.has('BLIND_CREDENTIAL') ? 'BLIND_CREDENTIAL' : overallStatus(failures);
+  const status = browserFailed ? 'RUNNER_ERROR' : statuses.has('BLIND_CREDENTIAL') ? 'BLIND_CREDENTIAL' : overallStatus(failures);
   return { surface_id: surface.id, url: displayUrl(surface.url, clean, true), status, failures, screenshots: screenshots.sort() };
 }
 
@@ -532,7 +552,7 @@ export async function verifyLive(cfg, opts, env = process.env) {
   const out = resolve(opts.out ?? (env.EVOKE_OUT ? join(env.EVOKE_OUT, id) : join(cfg.stateDir, 'verify-live', id)));
   const clean = redactor(env, cfg);
   await mkdir(out, { recursive: true, mode: 0o700 });
-  const browser = await launchChrome(env).catch(() => null);
+  const browser = opts.surfaces.every(({ apiOnly }) => apiOnly) ? null : await launchChrome(env).catch(() => null);
   const results = [];
   try {
     // Limit the number of simultaneous Chrome contexts even on a full sweep.

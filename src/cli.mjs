@@ -7,7 +7,7 @@ import { mirariGate, prove, ship } from './mirari.mjs';
 import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
 import { compileContext, checkHtmlAgainstContext } from './context.mjs';
-import { loadConfig } from './config.mjs';
+import { DEFAULT_URL, loadConfig } from './config.mjs';
 import { parseCostArgs, runCost } from './cost.mjs';
 import { auditFoundations, parseFoundationsArgs } from './foundations.mjs';
 import { request } from './api.mjs';
@@ -90,7 +90,7 @@ ${VERIFY_LIVE_HELP}
   evoke outbox [--flush] [--json]
 
 Configuration comes from the environment or ~/.config/evoke/evoke.env:
-  EVOKE_URL (default https://evoke.mistystep.io), EVOKE_API_TOKEN, EVOKE_GIT_BASE,
+  EVOKE_URL (default ${DEFAULT_URL}), EVOKE_API_TOKEN, EVOKE_GIT_BASE,
   EVOKE_BOAT_BIN, EVOKE_STATE_DIR, EVOKE_HOST, VERDICT_URL,
   CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET.
 `;

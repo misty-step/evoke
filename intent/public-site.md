@@ -1,17 +1,17 @@
 ---
-surface: https://evoke.mistystep.io/
+surface: https://overmind.mistystep.io/evoke/
 covers: [site, DESIGN.md, worker/src/index.mjs]
 checks:
   - node --test test/worker.test.mjs
 ---
-# Learn the Evoke workflow from the public site
+# Learn the Evoke workflow from the site in Overmind
 
-A visitor can learn how Evoke runs work and files it in the Record. The site provides example CLI output and a short walkthrough, with a text version for headless readers.
+A visitor with Overmind access can learn how Evoke runs work and files it in the Record. The site provides example CLI output and a short walkthrough, with a text version for headless readers.
 
 ## Journey
 
-1. Open the public site at a desktop and a phone width. Read the run and Record workflow and play the demo.
-2. Fetch `/index.md`, `/llms.txt`, and `/healthz` for the text documentation and the running release.
+1. Open the Evoke site through Overmind at a desktop and a phone width. Read the run and Record workflow and play the demo.
+2. Fetch `/evoke/index.md`, `/evoke/llms.txt`, and `/evoke/healthz` for the text documentation and the running release.
 
 ## Contracts
 

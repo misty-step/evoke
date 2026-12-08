@@ -30,6 +30,9 @@ function fixture(mode, braun) {
     ${mode === 'poster' && side === 'B' ? '<video width="160" height="100" poster="api/cockpit/media/B.svg"></video>'
       : `<img src="api/cockpit/media/${mode === 'broken-judge' && side === 'B' ? 'broken' : side}.svg" alt="">`}
   </div>`;
+  const switchButtons = braun
+    ? '<button data-side="A">A <span>· Heron</span></button><button data-side="B">B <span>· Osprey</span></button>'
+    : '<button aria-label="A">A</button><button aria-label="B">B</button>';
   return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
     <link rel="icon" href="data:,">
     <style>
@@ -99,21 +102,24 @@ function fixture(mode, braun) {
             `<dialog class="judge"><div class="judge-stage">${layer('A')}${layer('B')}
               ${mode === 'overflow' ? '<div style="width: 200vw; height: 10px"></div>' : ''}
             </div><div class="judge-switch">
-              <button aria-label="A">A</button><button aria-label="B">B</button>
+              ${switchButtons}
             </div></dialog>`
           )});
           const dialog = document.querySelector('dialog');
           const select = side => {
             dialog.dataset.sides = (dialog.dataset.sides || '') + side;
             for (const layer of dialog.querySelectorAll('.judge-layer')) layer.dataset.active = layer.dataset.side === side;
-            for (const button of dialog.querySelectorAll('button')) button.setAttribute('aria-pressed', button.textContent === side);
+            for (const button of dialog.querySelectorAll('button')) {
+              button.setAttribute('aria-pressed', (button.dataset.side ?? button.getAttribute('aria-label')) === side);
+            }
           };
           for (const button of dialog.querySelectorAll('button')) {
             button.onclick = () => {
               if (${mode === 'no-toggle'}) return;
-              select(button.textContent);
-              if (${mode === 'console'} && button.textContent === 'B') console.error('toggle console failure');
-              if (${mode === 'pageerror'} && button.textContent === 'B') throw new Error('toggle page failure');
+              const side = button.dataset.side ?? button.getAttribute('aria-label');
+              select(side);
+              if (${mode === 'console'} && side === 'B') console.error('toggle console failure');
+              if (${mode === 'pageerror'} && side === 'B') throw new Error('toggle page failure');
             };
           }
           select('A');

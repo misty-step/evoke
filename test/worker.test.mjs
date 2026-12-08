@@ -23,7 +23,7 @@ test('worker imports the one canonical scrubber, SQL guard, and crypto helpers',
     'binding = "DB"', 'database_name = "evoke-record"', 'database_id = "00000000-0000-0000-0000-000000000000"',
     'binding = "BLOBS"', 'bucket_name = "evoke-blobs"', 'directory = "../site"', 'binding = "ASSETS"',
     'run_worker_first = true', 'crons = ["30 8 * * *", "0 */6 * * *", "*/15 * * * *", "15 9 * * MON"]',
-    'routes = [{ pattern = "evoke.mistystep.io", custom_domain = true }]',
+    'workers_dev = false', 'preview_urls = false',
     'ENVIRONMENT = "production"', 'SERVICE = "evoke"', 'RELEASE = "dev"',
   ]) assert.ok(toml.includes(line), line);
 });
@@ -66,7 +66,7 @@ test('GET /v1/watchdog/status reports incidents and latest surface counts for Ov
   const passing = await call(env, 'POST', '/v1/watchdog/runs', { body: {
     id: 'watchdog-pass',
     checked_at: '2020-01-01T00:00:00Z',
-    results: [{ surface_id: 'verdict-public', status: 'PASS', initial_status: 'PASS' }],
+    results: [{ surface_id: 'evoke-api', status: 'PASS', initial_status: 'PASS' }],
   } });
   assert.equal(passing.status, 201);
   const failing = await call(env, 'POST', '/v1/watchdog/runs', { body: {
@@ -79,10 +79,14 @@ test('GET /v1/watchdog/status reports incidents and latest surface counts for Ov
   } });
   assert.equal(failing.status, 201);
 
+  await env.DB.prepare(`INSERT INTO watchdog_incidents
+    (id, surface_id, status, kind, first_seen_at, last_seen_at, failure_summary)
+    VALUES ('retired', 'evoke-public', 'OPEN_RED', 'OPEN_RED', '2020-01-01', '2020-01-01', 'HTTP 503')`).run();
   const res = await call(env, 'GET', '/v1/watchdog/status');
   assert.equal(res.status, 200);
   const { active_incidents, incidents, live, surfaces, total } = await body(res);
   assert.equal(active_incidents.length, 1);
+  assert.equal(active_incidents[0].surface_id, 'verdict-app');
   assert.deepEqual(incidents, active_incidents);
   assert.equal(live, 1);
   assert.equal(live, Object.values(surfaces).filter((surface) => surface?.status === 'PASS').length);

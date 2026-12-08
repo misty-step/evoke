@@ -1,7 +1,8 @@
 name = "evoke"
 main = "src/index.mjs"
 compatibility_date = "2026-11-01"
-routes = [{ pattern = "evoke.mistystep.io", custom_domain = true }]
+workers_dev = false
+preview_urls = false
 
 # Secrets are set with `wrangler secret put`, never committed:
 #   EVOKE_API_TOKEN, GITHUB_WEBHOOK_SECRET, SENTRY_WEBHOOK_SECRET, SCRY_WEBHOOK_SECRET
