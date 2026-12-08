@@ -15,10 +15,10 @@ const DEFAULT_ACCESS = ['CF_ACCESS', 'ARTIFACTS_ACCESS'];
 const UPKEEP_ACCESS = ['UPKEEP_ACCESS', 'OVERMIND_ACCESS'];
 const ACCESS_SUFFIXES = ['CLIENT_ID', 'CLIENT_SECRET'];
 // Chrome reports favicon requests as `other`.
-const ACCESS_ASSET_TYPES = ['script', 'stylesheet', 'font', 'image', 'other'];
+const ACCESS_ASSET_TYPES = ['script', 'stylesheet', 'font', 'image', 'manifest', 'other'];
 const ASSET_PATH = /\.(?:[cm]?js|css|map|woff2?|ttf|otf|eot|avif|gif|ico|jpe?g|png|svg|webp|webm|mp4)(?:\/|$)/i;
 const API_PATH = /^\/api\//;
-const MEDIA_API_PATH = /^\/api\/media(?:\/|$)/;
+const MEDIA_API_PATH = /^\/api\/(?:(?:cockpit\/)?verdict\/)?media(?:\/|$)/;
 const VERDICT_JOURNEY = 'verdict-open-queue';
 const JOURNEYS = [VERDICT_JOURNEY, OVERMIND_JOURNEY];
 
@@ -190,7 +190,7 @@ function endpointError(error, path, kind, add) {
   add(kind, `${path} could not be reached (${code})`, 'RUNNER_ERROR');
 }
 
-export function inspectLandmark({ selector, minText, minChildren, viewportWidth, allowNavigationLandmark }) {
+export function inspectLandmark({ selector, minText, minChildren, viewportWidth, allowNavigationLandmark, overlaySelector }) {
   const visible = (el) => {
     if (!el?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
     const rect = el.getBoundingClientRect();
@@ -198,7 +198,11 @@ export function inspectLandmark({ selector, minText, minChildren, viewportWidth,
   };
   const navigation = 'nav, [role="navigation"]';
   const chrome = '[hidden], [aria-hidden="true"], script, style, template';
-  const landmark = document.querySelector(selector);
+  const main = document.querySelector(selector);
+  const overlay = overlaySelector && !visible(main)
+    ? [...document.querySelectorAll(overlaySelector)].find(visible) : null;
+  const landmark = overlay ?? main;
+  const overlayContainer = overlay?.closest('dialog') ?? overlay;
   const nav = allowNavigationLandmark ? landmark?.closest(navigation) : null;
   const content = (element) => {
     const containingNav = element.closest(navigation);
@@ -222,6 +226,7 @@ export function inspectLandmark({ selector, minText, minChildren, viewportWidth,
     height: landmark?.getBoundingClientRect().height ?? 0,
     hydrated: text.length >= minText || children >= minChildren,
     found: Boolean(landmark),
+    ...(overlay ? { overlay: true } : {}),
     badImages: [...document.images].filter((img) => {
       if (!visible(img) || (img.complete && img.naturalWidth > 0)) return false;
       const deferred = img.loading === 'lazy' && img.getBoundingClientRect().top >= window.innerHeight
@@ -229,7 +234,8 @@ export function inspectLandmark({ selector, minText, minChildren, viewportWidth,
       return !deferred;
     })
       .map((img) => img.currentSrc || img.src),
-    overflow: Math.max(document.documentElement.scrollWidth, document.body?.scrollWidth ?? 0) - Math.min(innerWidth, viewportWidth),
+    overflow: Math.max(document.documentElement.scrollWidth, document.body?.scrollWidth ?? 0,
+      overlayContainer?.scrollWidth ?? 0) - Math.min(innerWidth, viewportWidth),
   };
 }
 
@@ -363,6 +369,12 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
         fail('journey-media', 'Verdict Judge stage contains broken media');
       });
       await page.addInitScript((stageSelector) => {
+        const loadedFrames = globalThis.__evokeLoadedStageFrames = new WeakMap();
+        document.addEventListener('load', ({ target }) => {
+          if (target instanceof HTMLIFrameElement && target.closest(stageSelector)) {
+            loadedFrames.set(target, target.src);
+          }
+        }, true);
         document.addEventListener('error', (event) => {
           if (event.target instanceof Element && event.target.matches('img, video')
               && event.target.closest(stageSelector)) {
@@ -408,6 +420,7 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
       minChildren: surface.minLandmarkChildren ?? 1,
       viewportWidth: viewport.width,
       allowNavigationLandmark: surface.allowNavigationLandmark,
+      overlaySelector: surface.journey === VERDICT_JOURNEY ? VERDICT_STAGE : undefined,
     });
     const reached = response?.status() === 200 && finalUrl !== 'about:blank' && !accessLogin(finalUrl);
     let journeyPassed = reached;
@@ -422,14 +435,14 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
     }
     // Overmind hides the feed landmark while the full-viewport Judge is open.
     if (journeyPassed && surface.journey !== OVERMIND_JOURNEY) {
-      const { found, height, hydrated, badImages, overflow } = surface.journey === VERDICT_JOURNEY
+      const { found, height, hydrated, badImages, overflow, overlay } = surface.journey === VERDICT_JOURNEY
         ? await takeReading() : await settle(pending, takeReading);
       if (surface.publicNavSelector) {
         const links = await page.locator(surface.publicNavSelector).allInnerTexts();
         if (!links.some(label => label.trim())) fail('landmark', 'Missing public header navigation');
         if (/upkeep|admin org agent|jake['’]s field/i.test(links.join(' '))) fail('landmark', 'Staff navigation on public storefront');
       }
-      const landmark = `<${surface.readySelector}>`;
+      const landmark = overlay ? 'Judge stage' : `<${surface.readySelector}>`;
       if (!found) fail('landmark', `Missing ${landmark} landmark`);
       else {
         if (!hydrated) fail('landmark', `Blank ${landmark} landmark: no rendered text or content`);
