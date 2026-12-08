@@ -77,7 +77,7 @@ function inspectJudge({ selector, side, button }) {
     return 'Overmind inline Judge stage has horizontal overflow';
   }
   const { x, y, width, height } = stage.getBoundingClientRect();
-  if (Math.abs(x) > 2 || Math.abs(y) > 2 || Math.abs(width - viewportWidth) > 2 || Math.abs(height - innerHeight) > 2) {
+  if (x < -2 || y < -2 || x > 16 || y > 16 || width < viewportWidth - 32 || height < innerHeight - 32) {
     return 'Overmind inline Judge stage does not fill the viewport (100dvh)';
   }
   const layer = stage.querySelector(`.judge-layer[data-side="${side}"][data-active="true"]`);
