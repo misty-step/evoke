@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 export const VERDICT_STAGE = '#stage, [data-judge-stage], .judge-stage';
 const OPEN_DECK = 'article[data-deck]:not(.is-done) a.deck-link[href^="/app/judge/"], article.deck-card:not(.is-done) a[href^="/app/judge/"], li.deck-card a[href^="/app/judge/"], [data-deck] a[href^="/app/judge/"]';
+const OPEN_JUDGE_DIALOG = 'dialog.judge[open], dialog[open]:has(.judge-stage)';
 const POLL_MS = 100;
 const TIMEOUT_MS = 20_000;
 
@@ -14,7 +15,7 @@ export function verdictContentCounts(text) {
   ].map(([label, pattern]) => [label, [...text.matchAll(pattern)].length]);
 }
 
-function inspectVerdict({ mainSelector, stageSelector, deckSelector }) {
+function inspectVerdict({ mainSelector, stageSelector, deckSelector, dialogSelector }) {
   const visible = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
     && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0;
   const main = document.querySelector(mainSelector);
@@ -43,6 +44,7 @@ function inspectVerdict({ mainSelector, stageSelector, deckSelector }) {
     text: document.body?.innerText ?? '',
     noisyTags: stageVisible && [...chips].some(visible),
     stageVisible,
+    openDialog: Boolean(document.querySelector(dialogSelector)),
     textPair: stageVisible && stage.querySelectorAll('[data-side]').length >= 2 && media.length === 0,
     broken: media.some(broken),
     mediaReady: media.length > 0 && media.every(ready),
@@ -59,7 +61,9 @@ export async function verifyVerdictJourney(page, mainSelector, pending, fail, ha
   while (Date.now() < deadline) {
     let state;
     try {
-      state = await page.evaluate(inspectVerdict, { mainSelector, stageSelector: VERDICT_STAGE, deckSelector: OPEN_DECK });
+      state = await page.evaluate(inspectVerdict, {
+        mainSelector, stageSelector: VERDICT_STAGE, deckSelector: OPEN_DECK, dialogSelector: OPEN_JUDGE_DIALOG,
+      });
     } catch (error) {
       if (!/Execution context was destroyed|Cannot find context|most likely because of a navigation/i.test(error.message)) throw error;
       idleSince = Date.now();
@@ -94,7 +98,12 @@ export async function verifyVerdictJourney(page, mainSelector, pending, fail, ha
       }
     } else if (inspectingDeck && state.textPair && !pending.size) {
       try {
-        await page.goBack({ waitUntil: 'domcontentloaded', timeout: Math.max(1, deadline - Date.now()) });
+        if (state.openDialog) {
+          await page.keyboard.press('Escape');
+          await page.locator(OPEN_JUDGE_DIALOG).waitFor({ state: 'detached', timeout: Math.max(1, deadline - Date.now()) });
+        } else {
+          await page.goBack({ waitUntil: 'domcontentloaded', timeout: Math.max(1, deadline - Date.now()) });
+        }
       } catch (error) {
         if (error.name !== 'TimeoutError') throw error;
         fail('journey', 'Verdict could not return to the open queue after the text deck');

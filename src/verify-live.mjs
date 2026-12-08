@@ -199,10 +199,11 @@ export function inspectLandmark({ selector, minText, minChildren, viewportWidth,
   const navigation = 'nav, [role="navigation"]';
   const chrome = '[hidden], [aria-hidden="true"], script, style, template';
   const main = document.querySelector(selector);
-  const overlay = overlaySelector && !visible(main)
+  const activeOverlay = overlaySelector
     ? [...document.querySelectorAll(overlaySelector)].find(visible) : null;
+  const overlay = !visible(main) ? activeOverlay : null;
   const landmark = overlay ?? main;
-  const overlayContainer = overlay?.closest('dialog') ?? overlay;
+  const overlayContainer = activeOverlay?.closest('dialog') ?? activeOverlay;
   const nav = allowNavigationLandmark ? landmark?.closest(navigation) : null;
   const content = (element) => {
     const containingNav = element.closest(navigation);
@@ -227,6 +228,7 @@ export function inspectLandmark({ selector, minText, minChildren, viewportWidth,
     hydrated: text.length >= minText || children >= minChildren,
     found: Boolean(landmark),
     ...(overlay ? { overlay: true } : {}),
+    // The document image collection includes images inside the active dialog.
     badImages: [...document.images].filter((img) => {
       if (!visible(img) || (img.complete && img.naturalWidth > 0)) return false;
       const deferred = img.loading === 'lazy' && img.getBoundingClientRect().top >= window.innerHeight
@@ -235,7 +237,7 @@ export function inspectLandmark({ selector, minText, minChildren, viewportWidth,
     })
       .map((img) => img.currentSrc || img.src),
     overflow: Math.max(document.documentElement.scrollWidth, document.body?.scrollWidth ?? 0,
-      overlayContainer?.scrollWidth ?? 0) - Math.min(innerWidth, viewportWidth),
+      overlayContainer?.scrollWidth ?? 0, activeOverlay?.scrollWidth ?? 0) - Math.min(innerWidth, viewportWidth),
   };
 }
 
@@ -433,7 +435,6 @@ async function visit(browser, surface, viewport, headers, out, add, clean) {
         journeyPassed = await runOvermindCockpitJourney(page, { cockpitResponse: () => cockpit, fail });
       }
     }
-    // Overmind hides the feed landmark while the full-viewport Judge is open.
     if (journeyPassed && surface.journey !== OVERMIND_JOURNEY) {
       const { found, height, hydrated, badImages, overflow, overlay } = surface.journey === VERDICT_JOURNEY
         ? await takeReading() : await settle(pending, takeReading);

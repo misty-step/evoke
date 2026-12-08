@@ -399,6 +399,7 @@ test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pil
     ['initiative-clean', '', ''],
     ['initiative-broken', '', '', 'broken media'],
     ['native-clean', '', ''],
+    ['native-text-first', '', ''],
     ['native-live-code', '', ''],
     ['native-broken', '', '', 'broken media'],
     ['native-pills', '', '<div aria-label="Critique tags"><button>Brand fit</button></div>', 'Critique tags'],
@@ -417,6 +418,7 @@ test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pil
     const [mode, queue, judge] = fixture;
     const focused = mode.startsWith('initiative-');
     const native = mode.startsWith('native-');
+    const nativeTextFirst = mode === 'native-text-first';
     const textDeck = focused ? initiative + 'copy' : duel + 'text';
     const visualDeck = focused ? initiative + 'default' : duel + 'visual';
     if (req.url === '/healthz' || req.url === '/verdict/healthz') {
@@ -444,31 +446,45 @@ test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pil
     const asyncClick = mode === 'async'
       ? ' onclick="event.preventDefault(); const a = this; setTimeout(() => location.href = a.href, 95)"' : '';
     const card = (id) => `<article data-deck="duel/${id}"><a class="deck-link" href="${duel}${id}"${asyncClick}>Open ${id} duel</a></article>`;
+    const nativeCard = (path, label) => `<li class="deck-card"><a href="${path}">${label}</a></li>`;
     const cards = focused
       ? `<article class="deck-card" data-deck="mirari-landing/copy"><a href="${textDeck}">Judge copy →</a></article>
          <article class="deck-card" data-deck="mirari-landing/default"><a class="deck-link" href="${visualDeck}">Judge →</a></article>`
-      : native ? `<ul><li class="deck-card"><a href="${visualDeck}">Judge visuals →</a></li></ul>`
+      : native ? `<ul>${nativeTextFirst ? nativeCard(textDeck, 'Judge copy →') : ''}${nativeCard(visualDeck, 'Judge visuals →')}</ul>`
         : card('text') + card('visual');
     const image = (side) => `<article data-side="${side}"><img width="160" height="100" src="${mediaPath(mode)}/${mode}/${side}" alt="${side} design"></article>`;
-    const stage = req.url === textDeck
-      ? '<article data-side="left">Left copy</article><article data-side="right">Right copy</article>'
-      : mode === 'native-live-code'
-        ? '<iframe title="Candidate live preview" sandbox="allow-scripts" src="/live-preview"></iframe>'
-        : image('left') + image('right');
+    const textStage = '<article data-side="left">Left copy</article><article data-side="right">Right copy</article>';
+    const visualStage = mode === 'native-live-code'
+      ? '<iframe title="Candidate live preview" sandbox="allow-scripts" src="/live-preview"></iframe>'
+      : image('left') + image('right');
+    const stage = req.url === textDeck ? textStage : visualStage;
     const page = req.url === '/app'
       ? `<section class="queue" aria-busy="true">Loading your decks…</section><script>
           setTimeout(() => { document.querySelector('.queue').outerHTML = ${JSON.stringify(queue + cards)}; }, 250);
         </script>`
       : `<section class="judge"><h1>Which design works better?</h1><div id="stage">${stage}</div>${req.url === visualDeck ? judge : ''}</section>`;
-    const shell = native ? '<script type="module" src="/app.js"></script>' : '';
-    const layout = native && req.url === visualDeck
-      ? `<main hidden><div id="stage">Inactive stage</div></main>
-         <dialog style="position:fixed;inset:0;box-sizing:border-box;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;overflow:hidden">
-           <div class="judge-stage">${stage}</div>${judge}
-         </dialog><script>document.querySelector('dialog').showModal();</script>`
-      : `<main style="min-height:180px">${page}</main>`;
+    const overlay = native && req.url === '/app'
+      ? `<script type="module" src="/app.js"></script>
+         <dialog class="judge" style="position:fixed;inset:0;box-sizing:border-box;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;overflow:hidden"></dialog>
+         <script>
+           const dialog = document.querySelector('dialog');
+           let textDeckClosed = false;
+           dialog.addEventListener('close', () => { textDeckClosed = true; });
+           document.querySelector('main').addEventListener('click', (event) => {
+             const link = event.target.closest('a');
+             if (!link) return;
+             event.preventDefault();
+             if (link.pathname === ${JSON.stringify(textDeck)}) {
+               dialog.innerHTML = ${JSON.stringify(`<div class="judge-stage">${textStage}</div>`)};
+             } else {
+               if (${nativeTextFirst} && !textDeckClosed) return;
+               dialog.innerHTML = ${JSON.stringify(`<div class="judge-stage">${visualStage}</div>${judge}`)};
+             }
+             dialog.showModal();
+           });
+         </script>` : '';
     res.writeHead(200, { 'content-type': 'text/html' }).end(
-      `<!doctype html><meta name="viewport" content="width=device-width">${shell}${layout}`);
+      `<!doctype html><meta name="viewport" content="width=device-width"><main style="min-height:180px">${page}</main>${overlay}`);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => Promise.all([new Promise((resolve) => server.close(resolve)), rm(dir, { recursive: true, force: true })]));
@@ -504,14 +520,15 @@ test('Chrome CLI exercises the Verdict open queue and rejects junk, critique pil
         const judgePaths = requests.map(([, path]) => path).filter((path) => path.startsWith('/app/judge/'));
         assert.deepEqual(judgePaths, [initiative + 'copy', initiative + 'default']);
       }
+      if (native) assert.ok(requests.every(([, path]) => !path.startsWith('/app/judge/')));
       if (!diagnostic) {
         assert.deepEqual(report.results[0].screenshots, registered
           ? ['verdict-app-desktop.png', ...(mobile ? ['verdict-app-mobile.png'] : [])] : ['custom-desktop.png']);
         for (const screenshot of report.results[0].screenshots) {
           assert.ok((await readFile(join(dir, mode, screenshot))).length > 0);
         }
-        if (!focused) {
-          if (!native) assert.ok(requests.some(([, path]) => path === duel + 'text'));
+        if (!focused && !native) {
+          assert.ok(requests.some(([, path]) => path === duel + 'text'));
           assert.ok(requests.some(([, path]) => path === duel + 'visual'));
         }
         const media = mode === 'native-live-code' ? '/live-preview' : `${mediaPath(mode)}/${mode}/right`;
